@@ -434,6 +434,11 @@ export function openCapabilityBridge(
     request: Extract<CapabilityHostRequest, { type: 'checkpoint' }>, signal: AbortSignal,
   ) => Promise<boolean>,
   connectors?: (listener: (inventory: ConnectorInventory) => void) => () => void,
+  mcp?: (
+    request: Extract<CapabilityHostRequest, { type: 'mcp' }>,
+    signal: AbortSignal,
+    progress: (event: 'approval' | 'dispatch') => void,
+  ) => Promise<import('@aria/shared').McpHostResult>,
 ) {
   const { port1, port2 } = new MessageChannelMain();
   const active = new Map<string, AbortController>();
@@ -483,12 +488,22 @@ export function openCapabilityBridge(
     const signal = AbortSignal.any([
       parent,
       controller.signal,
-      AbortSignal.timeout(request.type === 'runtime' ? executionLimits.operationMs : 5000),
+      AbortSignal.timeout(request.type === 'runtime' || request.type === 'mcp' && request.command.action === 'invoke' ? executionLimits.operationMs : 5000),
     ]);
     const execute = async (): Promise<CapabilityHostReply> => {
       const { id } = request;
       if (request.type === 'checkpoint')
         return { id, ok: true, checkpointed: Boolean(await checkpoint?.(request, signal)) };
+      const progress = (event: 'approval' | 'dispatch') => {
+        if (!closed && !signal.aborted) {
+          try { port1.postMessage({ event, id }); } catch { /* Closed port. */ }
+        }
+      };
+      if (request.type === 'mcp') {
+        if (!mcp || request.command.action !== 'catalog' && storage.policy().disabled.includes(request.command.capability))
+          return { id, ok: false, code: 'PERMISSION_DENIED' };
+        return { id, ok: true, mcp: await mcp(request, signal, progress) };
+      }
       if (request.type === 'runtime') {
         if (
           !runtime ||
@@ -498,11 +513,7 @@ export function openCapabilityBridge(
           return { id, ok: false, code: 'PERMISSION_DENIED' };
         if (Buffer.byteLength(JSON.stringify(request.input)) > 48_000)
           return { id, ok: false, code: 'INVALID_ARGUMENT' };
-        const result = await runtime(request, signal, (event) => {
-          if (!closed && !signal.aborted) {
-            try { port1.postMessage({ event, id }); } catch { /* Closed port. */ }
-          }
-        });
+        const result = await runtime(request, signal, progress);
         return { id, ok: true, runtime: result };
       }
       if (request.type === 'skill') {

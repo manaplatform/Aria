@@ -180,6 +180,8 @@ export class ProactiveService {
         .map(async (row) => (await this.store.open<PendingPayload>(row.payload)).message),
     );
     if (!scope) throw new ProactiveError('permission', 'Renew this responsibility’s permissions.');
+    if (scope.mcp?.length && !this.host.mcpValid?.(scope.mcp, provider))
+      throw new ProactiveError('permission', 'MCP access changed. Review the job’s MCP permissions.');
     if (scope.connector) {
       try {
         if (!this.host.connectorValid?.(scope.connector, provider))
@@ -893,6 +895,8 @@ export class ProactiveService {
         return () => this.agenda.completeOrCancel(command.id, command.revision, command.state);
       case 'task_run': {
         const provider = this.identity().provider;
+        if (command.scope.mcp?.length && !this.host.mcpValid?.(command.scope.mcp, provider))
+          throw new ProactiveError('permission', 'Review the MCP operations authorized for this job.');
         if (command.scope.connector && !this.host.connectorValid?.(command.scope.connector, provider))
           throw new ProactiveError('permission', 'Review an available GitHub connection and repositories.');
         const payload = await this.store.seal(command.scope);
@@ -953,6 +957,8 @@ export class ProactiveService {
       case 'automation_update': {
         const provider = this.identity().provider;
         const grant = command.automation.scope.connector;
+        if (command.automation.scope.mcp?.length && !this.host.mcpValid?.(command.automation.scope.mcp, provider))
+          throw new ProactiveError('permission', 'Review the MCP operations authorized for this automation.');
         if (grant && !this.host.connectorValid?.(grant, provider))
           throw new ProactiveError('permission', 'Review an available GitHub connection and repositories.');
         const prepared = await this.automations.prepare(command.automation, provider);
@@ -1078,6 +1084,9 @@ export class ProactiveService {
         'The configured primary changed. Request a new review.',
       );
     const connector = data.automation?.scope.connector;
+    const mcp = data.automation?.scope.mcp;
+    if (mcp?.length && command.decision === 'approve' && !this.host.mcpValid?.(mcp, this.identity().provider))
+      throw new ProactiveError('permission', 'Review the MCP operations authorized for this automation.');
     if (connector && command.decision === 'approve' && !this.host.connectorValid?.(connector, this.identity().provider))
       throw new ProactiveError('permission', 'Review an available GitHub connection and repositories.');
     const config =

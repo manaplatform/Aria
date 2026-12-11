@@ -611,7 +611,11 @@ test('browses from ordinary chat through the managed private port and keeps priv
       },
       { dataUrl, viewport, point: buttonPoint },
     );
-    expect(buttonPixel).toEqual([200, 130, 30, 255]);
+    // Chromium and nativeImage can round the capture color by one channel value.
+    expect(buttonPixel).toHaveLength(4);
+    for (const [channel, color] of [200, 130, 30].entries())
+      expect(Math.abs(buttonPixel[channel] - color)).toBeLessThanOrEqual(1);
+    expect(buttonPixel[3]).toBe(255);
     expect(traffic).not.toContain('/unexpected-action');
     const controlHost = await app.evaluate(({ BaseWindow, BrowserWindow, WebContentsView }) => {
       const main = BrowserWindow.getAllWindows()[0];

@@ -29,6 +29,10 @@ Settings encrypts API keys through Electron’s operating-system credential stor
 
 By default, delegation uses the primary connection. Settings lets you allow delegation across connections and separately authorize attachment transfer. Failed operations identify the affected capability and keep any valid partial results.
 
+## MCP servers
+
+Open **Settings → Capabilities → MCP Servers** to connect a Streamable HTTP, legacy SSE, or local stdio server. Save credentials in Aria, review the inventory and authorize a model, then use the server from ordinary chat. [MCP setup and permissions](docs/mcp-integration.md)
+
 ## Conversations
 
 - Chat immediately after provider setup, with real streaming, Stop, retry/regenerate, safe Markdown, tables, and message/code copying.

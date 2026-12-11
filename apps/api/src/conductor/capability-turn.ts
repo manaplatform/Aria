@@ -11,6 +11,8 @@ import {
   type ConductorEvent,
 } from '@aria/shared';
 import type { discoveryProtocol } from '../ai/tool-discovery';
+import type { ResolvedModel } from '../providers/model-registry.service';
+import { McpTurn } from './mcp';
 import { ToolError } from './capability-host';
 import type { ToolContext, ToolDescriptor, ToolRegistry } from './tool-registry';
 
@@ -66,6 +68,7 @@ function matchScore(words: Set<string>, tokens: Set<string>) {
 }
 
 export class CapabilityTurn {
+  private readonly mcp: McpTurn;
   private readonly loaded = new Map<string, ToolDescriptor>();
   private readonly discovered = new Set<string>();
   private readonly discoveredTools = new Map<string, ToolDescriptor>();
@@ -88,7 +91,10 @@ export class CapabilityTurn {
     private readonly protocol: ReturnType<typeof discoveryProtocol>,
     private readonly voiceSessionId?: string,
     private readonly discoveryProblem?: ToolError,
-  ) {}
+    private readonly delegated?: { id: string; model: ResolvedModel },
+  ) {
+    this.mcp = new McpTurn(registry.host, context, request, voiceSessionId, delegated);
+  }
 
   delegates = () => (this.delegateSnapshot ??= this.registry.delegates(this.context, this.signal));
 
@@ -127,6 +133,7 @@ export class CapabilityTurn {
       description: descriptor.description,
       schema: this.registry.schema(descriptor),
       deferred: descriptor.deferred,
+      ...(descriptor.mcp?.output !== undefined && { resultSchema: descriptor.mcp.output }),
       ...(hosted && {
         callers: [...descriptor.modes],
         outputSchema: programWireOutput,
@@ -152,7 +159,7 @@ export class CapabilityTurn {
       ...(!this.discoveryProblem && { [this.protocol.name]: this.protocol.apiTool }),
     };
     if (this.discoveryProblem) return tools;
-    if (this.registry.host.current.skills.some((skill) => skill.enabled)) {
+    if (!this.delegated && this.registry.host.current.skills.some((skill) => skill.enabled)) {
       tools.load_skill = tool({
         description:
           'Read an approved skill by its discovered ID and version when its procedure is relevant.',
@@ -174,8 +181,7 @@ export class CapabilityTurn {
   isControl(name: string) {
     return [
       'find_capabilities',
-      'load_skill',
-      'read_skill_resource',
+      ...(!this.delegated ? ['load_skill', 'read_skill_resource'] : []),
       this.protocol.name,
     ].includes(name);
   }
@@ -223,11 +229,12 @@ export class CapabilityTurn {
       let availabilityOnly = false;
       if (name === 'find_capabilities') {
         const query = findInput.parse(raw);
+        if (this.delegated) { query.namespace = 'mcp'; query.kind = 'tools'; }
         const found = await this.find(query);
         if (query.ids?.length && !query.offset && !query.modelOffset &&
           !found.items.some((item) => item?.available) && found.nextOffset === undefined) {
           const message = found.items.flatMap((item) =>
-            item?.available === false && item.reason ? [item.reason] : []).join(' ').slice(0, 400) ||
+            item?.available === false && 'reason' in item && item.reason ? [item.reason] : []).join(' ').slice(0, 400) ||
             this.registry.discoveryProblem(query.ids, this.context);
           const error = new ToolError('CAPABILITY_UNAVAILABLE', message);
           activity('failed', message);
@@ -294,12 +301,17 @@ export class CapabilityTurn {
       this.context.privateContent,
       this.context.memoryPrivate,
     ]);
-    const cached = this.searches.get(key);
+    const mcpActive = query.kind !== 'skills' && (!query.namespace || query.namespace === 'mcp') && (!query.ids?.length || query.ids.some((id) => id.startsWith('mcp.'))) && this.mcp.active();
+    const cached = mcpActive ? undefined : this.searches.get(key);
     if (cached) return cached;
     const words = terms(query.query);
     const includeUnavailable = query.includeUnavailable !== false;
+    const external = mcpActive ? await this.mcp.discover(this.signal, query.query, query.ids) : [];
     const scored = [
-      ...(query.kind === 'skills' ? [] : this.registry.cards(this.context, includeUnavailable)),
+      ...external.map((card) => ({
+        ...card, name: `${card.serverName} / ${card.name}`, namespace: 'mcp', available: true,
+      })),
+      ...(this.delegated || query.kind === 'skills' ? [] : this.registry.cards(this.context, includeUnavailable)),
       ...(query.kind === 'tools'
         ? []
         : this.registry.host.current.skills
@@ -376,12 +388,14 @@ export class CapabilityTurn {
         const isNew = !this.discovered.has(card.id);
         this.discovered.add(card.id);
         if (descriptor) this.discoveredTools.set(card.id, descriptor);
-        if (isNew && (descriptor || card.namespace === 'skills')) this.progress++;
+        if (isNew && (descriptor || card.namespace === 'skills' || card.namespace === 'mcp')) this.progress++;
         return card;
       }),
     );
     const value = {
       items: items.filter(Boolean),
+      ...(mcpActive && query.namespace === 'mcp' && { mcpServers: this.mcp.servers() }),
+      ...(mcpActive && this.mcp.problems().length > 0 && { mcpIssues: this.mcp.problems() }),
       ...(cards.length > offset + pageSize && { nextOffset: offset + pageSize }),
     };
     this.searches.set(key, value);
@@ -391,11 +405,12 @@ export class CapabilityTurn {
   private async load(ids: string[]) {
     const loaded: ToolDescriptor[] = [];
     for (const id of new Set(ids)) {
-      const descriptor = this.registry.get(id);
+      const descriptor = (!this.delegated ? this.registry.get(id) : undefined) ?? (this.discovered.has(id) && !this.loaded.has(this.registry.wireName(id))
+        ? await this.mcp.load(id, this.signal) : undefined);
       const wire = this.registry.wireName(id);
       if (
         !descriptor ||
-        this.discoveredTools.get(id) !== descriptor ||
+        (!descriptor.mcp && this.discoveredTools.get(id) !== descriptor) ||
         !this.registry.allowed(descriptor, this.context) ||
         this.loaded.has(wire) ||
         this.loaded.size >= 24

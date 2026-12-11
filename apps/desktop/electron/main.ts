@@ -1,3 +1,6 @@
+import { RuntimeError } from './runtime/store';
+import { McpManager } from './mcp/manager';
+import { McpStore } from './mcp/store';
 import {
   app,
   BrowserWindow,
@@ -168,6 +171,7 @@ let memory: DesktopMemory;
 let loopRecovery: LoopRecovery;
 let approvals: OperationApproval;
 let connectors: ConnectorRegistry;
+let mcp: McpManager;
 const activeMessages = new Map<string, ChatMessage>();
 const workingContext = new WorkingContext();
 const temporaryConversations = new Set<string>();
@@ -626,6 +630,7 @@ function registerIpc(): void {
     if (error) throw new Error('The logs directory could not be opened.');
   });
   handle('aria:diagnostic-export', (value) => exportDiagnosticReport(diagnosticFilterSchema.parse(value)));
+  handle('aria:mcp-settings', (input) => mcp.settings(input));
   handle('aria:connectors', (input) => connectors.command(connectorCommand.parse(input)));
   handle('aria:connector-activity', (id) => connectors.history(githubAccountId.parse(id)));
   handle('aria:proactive', async (input) => {
@@ -2123,6 +2128,25 @@ app
       }, { capability: scope.operation, status: decision }, temporary);
     });
     const approve = approvals.approve.bind(approvals);
+    mcp = new McpManager(new McpStore(capabilities.runtimeStore, cipher), {
+      primary: () => chat?.runtimeIdentity(),
+      version: app.getVersion(),
+      identities: () => chat?.mcpIdentities() ?? [],
+      approve,
+      open: (url) => shell.openExternal(url),
+      diagnostic: (server, event, durationMs, request, protocol) => {
+        const execution = request && chat?.executionForTurn(request.requestId);
+        diagnostics?.log('info', 'mcp', 'capability', `mcp.${event}`, {
+          parentOperationId: server,
+          ...(request?.step && { operationId: request.step }),
+          ...(request && {
+            conversationId: request.conversationId, requestId: request.requestId,
+            correlationId: request.id,
+          }),
+          ...(execution && { executionId: execution.executionId, generation: execution.generation }),
+        }, { status: event, durationMs, phase: protocol });
+      },
+    });
     loopRecovery = new LoopRecovery(capabilities.runtimeStore, cipher, () => chat.executionIdentity(),
       (id, conversation) => {
         try { return Boolean(executionRuntime.evidence(id, conversation)); }
@@ -2400,6 +2424,7 @@ app
         policy: (registry) => ({
           ...runtimePolicy(registry),
           desktopRuntime: true,
+          mcp: true,
           weatherEnabled: weather.settings().enabled,
           dockerConfigured: Boolean(executionRuntime.settings().engineSocket.trim()),
           localShell: localShellSupported,
@@ -2426,6 +2451,7 @@ app
           executionRuntime.adoptArtifact(asset, conversation, request, execution, signal),
         release: (request) => {
           connectors.release(request);
+          mcp.release(request);
           approvals.release(request);
           executionRuntime.release(request);
           computerRuntime.release(request);
@@ -2447,6 +2473,11 @@ app
             (request) => {
               if (chat.proactiveForTurn(request.requestId) &&
                   !proactive?.supervisor.live(request.requestId, request.conversationId)) return;
+              if (request.type === 'mcp') {
+                if (request.voiceSessionId) return media.authorizeCapability(request);
+                return authorize(request) && chat.mcpIdentity(request.actor, Boolean(request.delegate))
+                  ? chat.activeTurn(request) : undefined;
+              }
               return request.type === 'runtime'
                 ? authorize(request) && chat.authorizeRuntime(request)
                 : request.voiceSessionId
@@ -2549,6 +2580,50 @@ app
               return loopRecovery.save(request, signal);
             },
             (listener) => connectors.subscribe(listener),
+            async (request, signal, progress) => {
+              const primary = chat.runtimeIdentity();
+              const delegated = Boolean(request.delegate);
+              const actor = chat.mcpIdentity(request.actor, delegated);
+              const live = () => !signal.aborted && Boolean(chat.mcpIdentity(request.actor, delegated)?.key === actor?.key &&
+                (request.voiceSessionId ? media.authorizeCapability(request) : chat.activeTurn(request))) &&
+                (!chat.proactiveForTurn(request.requestId) || Boolean(proactive?.supervisor.live(request.requestId, request.conversationId)));
+              if (!primary || !actor || !live() || chat.temporaryForTurn(request.requestId) ||
+                  delegated && (request.voiceSessionId || chat.proactiveForTurn(request.requestId)))
+                throw new RuntimeError('PERMISSION_DENIED', 'MCP requires an authorized model and active saved conversation.');
+              const job = chat.proactiveForTurn(request.requestId);
+              const grants = job && proactive?.supervisor.live(request.requestId, request.conversationId)?.prepared.scope.mcp;
+              if (job && (!grants?.length || !mcp.jobValid(grants, actor.key)))
+                throw new RuntimeError('PERMISSION_DENIED', 'Review the MCP permissions for this background job.');
+              const command = request.command;
+              const invoke = command.action === 'invoke' ? command : undefined;
+              const program = invoke?.program;
+              if (program) executionRuntime.store.assertProgramChild({
+                requestId: request.requestId, conversationId: request.conversationId,
+                assistantMessageId: request.assistantMessageId, programId: program,
+                operation: invoke.capability, callId: invoke.call, revision: request.revision,
+              }, chat.executionIdentity());
+              const result = await approvals.within({
+                conversation: request.conversationId, request: request.requestId,
+                step: invoke?.step ?? request.id, operation: invoke?.capability ?? 'mcp.discovery',
+                binding: [request.revision, request.actor, command],
+              }, () => mcp.dispatch(request, signal, {
+                key: actor.key, live, approve,
+                ...(delegated && { privateDelegate: { primaryKey: primary.key, allowed: chat.mcpPrivateDelegateAllowed(request.actor) } }),
+                privateServer: chat.privateMcpServer(request.requestId),
+                ...(grants && { background: { grants, approve: (fingerprint: string, detail: string) =>
+                  invoke ? proactive?.approveAction({
+                    ...request, operation: invoke.capability, stepId: invoke.step,
+                  }, fingerprint, detail, signal) ?? Promise.resolve(false) : Promise.resolve(false) } }),
+                privateInput: request.voiceSessionId
+                  ? Boolean(savedConversation(request.conversationId)?.temporary)
+                  : chat.privateMcpInput(request.requestId),
+              }, progress));
+              if (result.result?.private && result.result.serverId) {
+                chat.markMcpContent(request.requestId, result.result.serverId);
+                if (job) proactive?.markPrivate(job.jobId);
+              }
+              return result;
+            },
           ),
       },
     );
@@ -2578,6 +2653,7 @@ app
         if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send('aria:proactive-event', event);
       },
       notify: (_category, target) => notifyProactive(target),
+      mcpValid: (grant, provider) => mcp.jobValid(grant, provider),
       verifyConnector: (grant, provider) => connectors.verifyJob(grant, provider),
       connectorValid: (grant, provider) => connectors.jobValid(grant, provider),
       saveMemory: (source, content, observedAt, authorize) => memory.rememberJob(source, content, observedAt, authorize),
@@ -2629,6 +2705,7 @@ app.on('before-quit', (event) => {
     shutdown ??= Promise.resolve(proactive?.close())
       .then(() => media.close())
       .then(() => chat.close())
+      .then(() => mcp?.close())
       .then(() => computerRuntime.shutdown())
       .then(() => localComputer.reset())
       .then(() => memory.close())

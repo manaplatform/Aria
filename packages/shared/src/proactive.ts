@@ -1,3 +1,4 @@
+import { mcpCapabilityId, mcpRevision } from './mcp.js';
 import { connectorJobGrant, githubRepositoryId } from './connectors/index.js';
 import { z } from 'zod';
 import { publicWebUrl } from './web.js';
@@ -62,6 +63,11 @@ export const proactiveRequestSchema = z.strictObject({
     publicOrigins: z.array(webOrigin).max(16),
     memory: z.boolean(),
     connector: connectorJobGrant.optional(),
+    mcp: z.array(z.strictObject({
+      server: id,
+      revision,
+      capabilities: z.array(z.strictObject({ id: mcpCapabilityId, version: mcpRevision })).min(1).max(64),
+    })).max(16).optional(),
   }),
   context: z.string().min(1).max(16_000),
   answer: z.string().trim().min(1).max(2000).optional(),

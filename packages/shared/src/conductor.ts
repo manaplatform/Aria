@@ -30,7 +30,7 @@ export function selectChatContext(
       assistant.run?.privateContent || assistant.activity?.some((step) => step.privateContent),
     );
     if (assistant.run?.connectorContent ||
-        assistant.activity?.some((step) => step.privateContent && step.capability.startsWith('github.'))) continue;
+        assistant.activity?.some((step) => step.privateContent && /^(github|mcp)\./.test(step.capability))) continue;
     if (privateContent && revision !== undefined && assistant.run?.revision !== revision) continue;
     pairs.push({ user, assistant, privateContent });
   }

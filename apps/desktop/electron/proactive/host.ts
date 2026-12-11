@@ -19,5 +19,6 @@ export interface ProactiveHost {
   exportArtifact?(id: string): Promise<boolean>;
   verifyConnector?(grant: ConnectorJobGrant, provider: string): Promise<void>;
   connectorValid?(grant: ConnectorJobGrant, provider: string): boolean;
+  mcpValid?(grant: NonNullable<ProactiveRequest['scope']['mcp']>, provider: string): boolean;
   closeJob?(id: string): void;
 }

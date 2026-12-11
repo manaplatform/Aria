@@ -115,6 +115,10 @@ export const settingsCategories: SettingsCategoryMeta[] = [
     description: 'Connect GitHub and manage accounts, repositories, and permissions.',
     icon: Plug,
   },
+  { id: 'mcp-servers', group: 'capabilities', label: 'MCP Servers',
+    description: 'Connect servers, discover tools and review which models can use them.', icon: Plug },
+  { id: 'mcp-credentials', group: 'capabilities', label: 'Credentials & Tokens',
+    description: 'Manage encrypted MCP tokens, API keys, secrets and OAuth accounts.', icon: KeyRound },
   {
     id: 'integrations',
     group: 'capabilities',
@@ -181,6 +185,8 @@ export const settingsCategories: SettingsCategoryMeta[] = [
 export const settingsSearchIndex: SettingsSearchItem[] = [
   { id: 'weather-settings', category: 'weather', title: 'Weather & Location', description: 'Weather provider, default city, forecast cache, and units.', keywords: ['forecast', 'temperature', 'wind', 'geocoding', 'cache'] },
   { id: 'diagnostic-logs', category: 'diagnostics', title: 'Developer and Diagnostics', description: 'View and export local logs.', keywords: ['logs', 'debug', 'trace', 'export'], settingId: 'diagnostics-logs' },
+  { id: 'mcp-connections', category: 'mcp-servers', title: 'MCP server inventory', description: 'Add a server and review tools, resources, prompts and permissions.', keywords: ['MCP', 'HTTP', 'SSE', 'stdio', 'discovery'], settingId: 'mcp-connections' },
+  { id: 'mcp-secrets', category: 'mcp-credentials', title: 'MCP credentials', description: 'Add, replace or remove encrypted credentials.', keywords: ['token', 'secret', 'bearer', 'OAuth', 'API key'], settingId: 'mcp-secrets' },
   { id: 'connector-github', category: 'connectors', title: 'GitHub', description: 'Connect a GitHub account and manage repository access and write permissions.', keywords: ['OAuth', 'app', 'sign in', 'disconnect', 'repository'], settingId: 'connector-github' },
   { id: 'gen-name', category: 'general', title: 'Display name', description: 'Your local name shown in the sidebar and conversations.', keywords: ['profile', 'name', 'user'], settingId: 'general-display-name' },
   { id: 'gen-lang', category: 'general', title: 'Application language', description: 'Interface display language.', keywords: ['locale', 'english', 'language'], settingId: 'general-language' },

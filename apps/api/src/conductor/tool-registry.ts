@@ -104,6 +104,7 @@ const withDependencies = { dependsOn };
 const instructions = z.string().trim().min(1).max(4000);
 const textInput = z.string().min(1).max(16000);
 const delegateSchema = z.strictObject({
+  useMcp: z.boolean().optional().describe('Give an authorized, tool-capable chat delegate access to its MCP tools for this assigned task.'),
   modelRef: modelRefSchema,
   instructions,
   inputs: z.array(referenceInput).max(8).optional(),
@@ -119,6 +120,7 @@ export interface ToolContext {
   memoryEnabled?: boolean;
   memoryPrivate?: boolean;
   connectorPrivate?: boolean;
+  mcpPrivate?: string;
   memoryBlocked?: boolean;
   temporary?: boolean;
   budget: TurnBudget;
@@ -151,6 +153,7 @@ type Invocation = {
   browserProgress: (phase: BrowserProgress) => void;
   callId: string;
   programId?: string;
+  delegateMcp?: (model: ResolvedModel, instruction: string) => Promise<StepValue>;
 };
 
 export interface ToolDescriptor<Input = unknown, Output extends StepValue = StepValue> {
@@ -167,6 +170,7 @@ export interface ToolDescriptor<Input = unknown, Output extends StepValue = Step
   permission: string;
   dependency: 'local' | 'browser' | 'delegate';
   hostJournal?: boolean;
+  mcp?: { server: string; input: JSONSchema7; output?: Record<string, unknown> | boolean };
   connector?: string;
   connectorScope?: 'account';
   requiredModelCapabilities: readonly string[];
@@ -1173,9 +1177,14 @@ export class ToolRegistry {
           inputs: inputs ?? [],
           dependsOn: dependsOn ?? [],
         }),
-        execute: (_, { step, inputs, signal, model, context }) => {
+        execute: (input, { step, inputs, signal, model, context, delegateMcp }) => {
           if (!model)
             throw new ToolError('CAPABILITY_UNAVAILABLE', 'The selected model is unavailable.');
+          if (input.useMcp) {
+            if (!delegateMcp || capability !== 'chat' || inputs.files.length)
+              throw new ToolError('CAPABILITY_UNAVAILABLE', 'MCP delegation requires a tool-capable chat target with eligible text input.');
+            return delegateMcp(model, [step.instructions, ...inputs.text].join('\n\n'));
+          }
           return this.invokeModel(step, inputs, signal, model, context);
         },
       });
@@ -1282,7 +1291,7 @@ export class ToolRegistry {
   }
 
   schema(descriptor: ToolDescriptor) {
-    const schema = this.schemas.get(descriptor);
+    const schema = descriptor.mcp?.input ?? this.schemas.get(descriptor);
     if (!schema)
       throw new ToolError('CAPABILITY_UNAVAILABLE', 'The selected schema is unavailable.');
     return schema;
@@ -1299,7 +1308,7 @@ export class ToolRegistry {
     settingsRegistry?: Registry,
   ): string | undefined {
     const policy = this.host.current;
-    if (this.entries.get(descriptor.id) !== descriptor)
+    if (!descriptor.mcp && this.entries.get(descriptor.id) !== descriptor)
       return 'This tool definition changed. Discover the current version.';
     if (policy.disabled.includes(descriptor.id)) return 'Disabled in Tools settings.';
     if ((descriptor.id.startsWith('weather.') || descriptor.id.startsWith('location.')) && policy.weatherEnabled === false)
@@ -1310,6 +1319,9 @@ export class ToolRegistry {
     if (proactiveOperation && (!policy.desktopRuntime || context && !context.runtime))
       return 'Available through the managed desktop runtime.';
     const connector = descriptor.connector;
+    if (context?.mcpPrivate && !descriptor.mcp &&
+        !['calc.evaluate', 'files.create_text_artifact', 'automation.report_condition'].includes(descriptor.id))
+      return 'Private MCP evidence is scoped to the authorized model and server.';
     if (context?.connectorPrivate && !connector &&
         !['calc.evaluate', 'files.create_text_artifact', 'automation.report_condition'].includes(descriptor.id))
       return 'Private GitHub evidence is scoped to the approved primary and repository.';
@@ -1320,7 +1332,7 @@ export class ToolRegistry {
         (descriptor.id !== 'web.web_search' || scope.publicSearch) &&
         !['browser.browser_media', 'browser.browser_screenshot', 'browser.browser_switch_tab'].includes(descriptor.id);
       const memoryRead = scope.memory && ['memory.search', 'memory.read'].includes(descriptor.id);
-      if (!publicRead && !memoryRead && !proactiveOperation && !connector &&
+      if (!publicRead && !memoryRead && !proactiveOperation && !connector && !descriptor.mcp &&
         !['calc.evaluate', 'files.create_text_artifact'].includes(descriptor.id))
         return 'Outside the authorized background capability scope.';
     }
@@ -1509,6 +1521,8 @@ export class ToolRegistry {
   async delegates(context: ToolContext, signal: AbortSignal) {
     return this.models.resolve(signal, context.registry.config);
   }
+
+  get delegatedAi() { return this.ai; }
 
   private async invokeModel(
     step: ExecutionStep,

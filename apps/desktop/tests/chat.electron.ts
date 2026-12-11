@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createProviderFixture } from '../../../tests/provider-fixture';
+import { createMcpFixture } from './mcp-fixture';
 import { Uint8ArrayWriter, TextReader, ZipWriter } from '@zip.js/zip.js';
 import type { ExecutionStep } from '@aria/shared';
 
@@ -1169,6 +1170,41 @@ test('uses a synthetic microphone, delegates once into the primary, and preserve
   await expect(page.locator('.conductor-activity')).toBeVisible();
 });
 
+test('uses a reviewed public MCP operation from a Live Voice handoff to the primary', async () => {
+  await launch(true, false, true, true);
+  await enableFixtureModels(['gpt-live-1'], true);
+  const mcp = await createMcpFixture();
+  try {
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    const saved = await page.evaluate((endpoint) => window.aria!.mcpSettings({
+      action: 'save', config: { name: 'Voice fixture', endpoint, transport: 'http', policy: 'read-only', publicResults: true },
+    }), mcp.url);
+    const server = saved.servers[0];
+    const tool = server.definitions.find(({ kind }) => kind === 'tool')!;
+    await page.evaluate(async ({ id, capability, version }) => {
+      await window.aria!.mcpSettings({ action: 'authorize-primary', id });
+      await window.aria!.mcpSettings({ action: 'review', id, capability, version, policy: 'read' });
+    }, { id: server.id, capability: tool.id, version: tool.revision });
+    const prompt = 'Hello from my microphone.';
+    fixture.queueTool(prompt, 'find_capabilities', { namespace: 'mcp', query: 'fixture lookup' });
+    fixture.onToolResult(prompt, (raw) => {
+      const result = raw as { items?: { id: string }[]; loaded?: { name: string }[]; text?: string };
+      if (result.items?.some(({ id }) => id === tool.id)) return { name: 'load_capabilities', input: { ids: [tool.id] } };
+      if (result.loaded?.[0]) return { name: result.loaded[0].name, input: { query: 'voice' } };
+      if (result.text?.includes('Fixture record: voice')) fixture.finalReply(prompt, 'The MCP voice lookup completed.');
+      return undefined;
+    });
+    await page.getByRole('button', { name: 'Start live voice conversation', exact: true }).click();
+    await expect.poll(() => mcp.calls(), { timeout: 15_000 }).toBe(1);
+    await expect.poll(() => JSON.stringify(fixture.voiceReceived)).toContain('The MCP voice lookup completed.');
+    await page.getByRole('button', { name: 'End voice conversation', exact: true }).click();
+  } finally {
+    await mcp.close();
+  }
+});
+
 test('approves a local skill in Settings and reads only its scoped resources through chat', async () => {
   await launch();
   const folder = path.join(temporary, 'review-notes');
@@ -1397,7 +1433,60 @@ test('runs an isolated program with a real desktop capability through the built 
   expect(history).toContainEqual(expect.objectContaining({ operation: 'program.managed', state: 'complete' }));
   await page.locator('.conductor-activity > summary').last().click();
   await page.getByText('1 tool call', { exact: true }).click();
-  await expect(page.getByText('computer.inspect', { exact: true })).toBeVisible();
+  await expect(page.getByText('Inspect computer environments · completed', { exact: true })).toBeVisible();
+});
+
+test('calls a reviewed public MCP read from an isolated managed program', async () => {
+  const endpoint = process.env.ARIA_TEST_DOCKER_ENDPOINT;
+  const image = process.env.ARIA_TEST_PROGRAM_IMAGE;
+  test.skip(!endpoint || !image, 'Requires a reviewed program image and configured Docker Engine.');
+  await launch();
+  const mcp = await createMcpFixture();
+  try {
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    });
+    await page.evaluate(async ({ endpoint, image }) => {
+      await window.aria!.saveRuntimeSettings({ engineSocket: endpoint, commandMs: 30_000 });
+      await window.aria!.setProgramSettings({
+        backend: 'managed', continuation: 'stateless', toolCalls: 8, parallel: 3, milliseconds: 30_000, image,
+      });
+    }, { endpoint: endpoint!, image: image! });
+    const saved = await page.evaluate((endpoint) => window.aria!.mcpSettings({
+      action: 'save', config: { name: 'Program fixture', endpoint, transport: 'http', policy: 'read-only', publicResults: true },
+    }), mcp.url);
+    const server = saved.servers[0];
+    const operation = server.definitions.find(({ kind }) => kind === 'tool')!;
+    await page.evaluate(async ({ id, capability, version }) => {
+      await window.aria!.mcpSettings({ action: 'authorize-primary', id });
+      await window.aria!.mcpSettings({ action: 'review', id, capability, version, policy: 'read' });
+    }, { id: server.id, capability: operation.id, version: operation.revision });
+    const prompt = 'Run an isolated program to read the MCP fixture.';
+    const objective = 'Read the reviewed MCP fixture';
+    const ids = ['programs.run', operation.id];
+    fixture.queueTool(prompt, 'find_capabilities', { ids, query: '', kind: 'tools' });
+    fixture.queueTool(prompt, 'load_capabilities', { ids });
+    fixture.queueTool(prompt, 'programs_run', {
+      objective, termination: 'The MCP read settled', tools: [operation.id],
+      dataContract: [{ key: 'inspected', type: 'boolean' }],
+      code: `
+        const result = await tools.invoke(${JSON.stringify(operation.id)}, {query: 'program'});
+        return { objective: 'Read the reviewed MCP fixture', data: { inspected: result.status === 'completed' },
+          missing: [], checks: [{ name: 'MCP read', passed: result.status === 'completed' }], evidence: [], artifacts: [] };
+      `,
+    });
+    fixture.onToolResult(prompt, (raw) => {
+      const result = raw as { data?: { status?: string; data?: { inspected?: boolean } } };
+      if (result.data?.status === 'complete' && result.data.data?.inspected)
+        fixture.finalReply(prompt, 'The isolated program read the MCP fixture.');
+      return undefined;
+    });
+    await send(prompt);
+    await expect(page.locator('.from-assistant .markdown').last()).toContainText('The isolated program read the MCP fixture.', { timeout: 30_000 });
+    expect(mcp.calls()).toBe(1);
+  } finally {
+    await mcp.close();
+  }
 });
 
 test('runs real commands and publishes a durable result file through the built app', async () => {
