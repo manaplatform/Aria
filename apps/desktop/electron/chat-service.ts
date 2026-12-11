@@ -1,3 +1,4 @@
+import type { McpActor } from '@aria/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import type { UtilityProcess } from 'electron';
 import {
@@ -60,6 +61,7 @@ interface ActiveRequest {
   controller: AbortController;
   stopped: boolean;
   privateRuntimeContent?: boolean;
+  privateMcpOwner?: string;
   restrictedShellContent?: boolean;
   sequence: number;
   length: number;
@@ -95,6 +97,7 @@ export class ChatService {
   private readonly newlyPublished = new Map<string, number>();
   private runtimePrimary?: { connectionId: string; model: string; endpoint: string };
   private runtimeProviderKey?: string;
+  private mcpRegistry?: RuntimeRegistry;
   private starting?: Promise<void>;
   private requests = new Map<string, ActiveRequest>();
   private readonly recentDiagnosticTurns = new Map<
@@ -168,6 +171,7 @@ export class ChatService {
               .update(JSON.stringify([this.runtimePrimary, runtimeConnection.apiKey]))
               .digest('hex')
           : undefined;
+      this.mcpRegistry = registry;
       const registryRevision = registry.revision;
       const web = await this.browser?.runtime();
       const tools = this.capabilities?.policy(registry);
@@ -411,7 +415,32 @@ export class ChatService {
     if (this.runtimePrimary && this.runtimeProviderKey)
       return { ...this.runtimePrimary, key: this.runtimeProviderKey };
   }
-  authorizeRuntime(request: Extract<CapabilityHostRequest, { type: 'runtime' }>) {
+  mcpIdentities() {
+    const registry = this.mcpRegistry;
+    const primary = this.runtimeIdentity();
+    if (!registry || !primary) return [];
+    return registry.connections.flatMap((connection) => connection.models.flatMap((model) => {
+      const actor = { connectionId: connection.id, model: model.id, endpoint: connection.baseUrl };
+      const isPrimary = primary.connectionId === connection.id && primary.model === model.id;
+      if (!model.enabled || !connection.apiKey || (!isPrimary && (!model.delegate ||
+          connection.id !== primary.connectionId && !registry.crossConnection))) return [];
+      const key = createHash('sha256').update(JSON.stringify([actor, connection.apiKey])).digest('hex');
+      return [{ ...actor, key, primary: isPrimary, label: `${connection.name} / ${model.id}` }];
+    }));
+  }
+
+  mcpIdentity(actor: McpActor, delegate = false) {
+    return this.mcpIdentities().find((item) => (delegate || item.primary) &&
+      actor.connectionId === item.connectionId && actor.model === item.model &&
+      new URL(actor.endpoint).href.replace(/\/$/, '') === new URL(item.endpoint).href.replace(/\/$/, ''));
+  }
+
+  mcpPrivateDelegateAllowed(actor: McpActor) {
+    return this.runtimePrimary?.connectionId === actor.connectionId || this.mcpRegistry?.crossConnectionAttachments === true;
+  }
+
+  authorizeRuntime(request: Pick<Extract<CapabilityHostRequest, { type: 'runtime' }>,
+    'primary' | 'requestId' | 'conversationId' | 'assistantMessageId'>) {
     const primary = this.runtimePrimary;
     if (
       !primary ||
@@ -434,7 +463,20 @@ export class ChatService {
   temporaryForTurn(id: string) { return this.requests.get(id)?.request.memory?.temporary === true; }
   privateContextForTurn(id: string) {
     const turn = this.requests.get(id);
-    return !turn || turn.privateRuntimeContent === true || turn.request.programPrivateHistory === true || turn.request.memory?.privateHistory === true;
+    return !turn || Boolean(turn.privateMcpOwner) || turn.privateRuntimeContent === true || turn.request.programPrivateHistory === true || turn.request.memory?.privateHistory === true;
+  }
+  privateMcpInput(id: string) {
+    const turn = this.requests.get(id);
+    return !turn || turn.privateRuntimeContent === true || turn.request.programPrivateHistory === true ||
+      turn.request.memory?.privateHistory === true || Boolean(turn.request.attachmentIds?.length);
+  }
+  privateMcpServer(id: string) { return this.requests.get(id)?.privateMcpOwner; }
+  markMcpContent(id: string, server: string) {
+    const turn = this.requests.get(id);
+    if (turn) {
+      turn.privateMcpOwner = server;
+      turn.restrictedShellContent = true;
+    }
   }
   restrictedLocalShellContext(id: string) {
     const turn = this.requests.get(id);

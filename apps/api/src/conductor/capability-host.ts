@@ -21,6 +21,7 @@ type HostCommand = CapabilityHostRequest extends infer Request
     : never
   : never;
 type RuntimeCommand = Extract<HostCommand, { type: 'runtime' }>;
+type McpCommand = Extract<HostCommand, { type: 'mcp' }>;
 type CheckpointCommand = Extract<HostCommand, { type: 'checkpoint' }>;
 
 export class ToolError extends RunError {
@@ -88,6 +89,12 @@ export class CapabilityHost implements OnModuleDestroy {
     return reply.runtime;
   }
 
+  async mcp(command: McpCommand, signal: AbortSignal, progress?: (event: 'approval' | 'dispatch') => void) {
+    const reply = await this.dispatch(command, signal, progress);
+    if (!reply?.mcp) throw new ToolError('EXECUTION_FAILED', 'The desktop returned no MCP result.');
+    return reply.mcp;
+  }
+
   async checkpoint(command: CheckpointCommand, signal: AbortSignal) {
     return (await this.dispatch(command, signal))?.checkpointed === true;
   }
@@ -115,7 +122,7 @@ export class CapabilityHost implements OnModuleDestroy {
     const id = randomUUID();
     const deadline = AbortSignal.any([
       signal,
-      AbortSignal.timeout(command.type === 'runtime' ? executionLimits.operationMs : 5000),
+      AbortSignal.timeout(command.type === 'runtime' || command.type === 'mcp' && command.command.action === 'invoke' ? executionLimits.operationMs : 5000),
     ]);
     const reply = await new Promise<CapabilityHostReply | undefined>((resolve) => {
       const cancel = () => {

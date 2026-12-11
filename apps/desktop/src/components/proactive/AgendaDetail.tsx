@@ -1,3 +1,4 @@
+import { McpScopeFields, mcpScopeFromForm } from './McpScopeFields';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import type { ProactiveJobState } from '@aria/shared';
@@ -333,7 +334,8 @@ export default function AgendaDetail() {
               const fields = new FormData(event.currentTarget);
               setScopeError('');
               let connector;
-              try { connector = connectorScopeFromForm(fields); }
+              let mcp;
+              try { connector = connectorScopeFromForm(fields); mcp = mcpScopeFromForm(fields); }
               catch { setScopeError('Select GitHub repositories and operations for this task.'); return; }
               const origins = String(fields.get('origins') || '')
                 .split(/\s+/)
@@ -349,6 +351,7 @@ export default function AgendaDetail() {
                     publicOrigins: origins,
                     memory: fields.has('memory'),
                     connector,
+                    mcp,
                   },
                 })
                 .then((response) => response && setEditing(null));
@@ -366,6 +369,7 @@ export default function AgendaDetail() {
               consent
             </label>
             <ConnectorScopeFields />
+            <McpScopeFields />
             {(error || scopeError) && <p role="alert">{error || scopeError}</p>}
             <Button type="submit" variant="primary">
               Authorize and queue

@@ -190,8 +190,9 @@ export class ProgramBroker {
       while (result === undefined) {
         program.signal.throwIfAborted();
         const batch = replies.splice(0, 1);
+        // The private port preserves undefined fields, but the isolated runner accepts JSON.
         const round = await program.command('program.exchange', {
-          replies: batch,
+          replies: JSON.parse(JSON.stringify(batch)),
           wait: batch.length ? 0 : 150,
         });
         const frames = z.array(programFrameSchema).max(13).safeParse(round.data?.frames);

@@ -1,3 +1,4 @@
+import { McpScopeSummary } from './McpScopeFields';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -200,6 +201,10 @@ export function RequestCard({ request, act }: { request: ProactivePending; act: 
           {automation.scope.connector && <>
             <dt>GitHub scope</dt>
             <dd><ConnectorScopeSummary value={automation.scope.connector} /></dd>
+          </>}
+          {!!automation.scope.mcp?.length && <>
+            <dt>MCP scope</dt>
+            <dd><McpScopeSummary value={automation.scope.mcp} /></dd>
           </>}
           <dt>Run limit</dt>
           <dd>

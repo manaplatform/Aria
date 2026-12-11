@@ -1,3 +1,4 @@
+import { runMcpDelegate } from './mcp-delegate';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -294,9 +295,11 @@ export class ExecutionEngine {
     invocation: Invocation,
     delegates: () => ReturnType<ToolRegistry['delegates']>,
     discovered: (id: string, ref: string) => boolean,
+    delegate?: { id: string; signal: AbortSignal },
   ): Promise<Outcome> {
     const { descriptor, callId, program } = invocation;
-    const parent = program ? AbortSignal.any([this.signal, program.signal]) : this.signal;
+    const childSignal = program?.signal ?? delegate?.signal;
+    const parent = childSignal ? AbortSignal.any([this.signal, childSignal]) : this.signal;
     const id = randomUUID();
     const start = Date.now();
     let model: ResolvedModel | undefined;
@@ -312,7 +315,7 @@ export class ExecutionEngine {
         activity: {
           stepId: id,
           callId,
-          parentStepId: program?.id,
+          parentStepId: program?.id ?? delegate?.id,
           programStatus: outcome?.programStatus,
           programResultSaved: outcome?.programResultSaved,
           capability: descriptor.capability,
@@ -557,7 +560,7 @@ export class ExecutionEngine {
       activity('queued');
       const timeout = AbortSignal.timeout(Math.min(descriptor.timeoutMs, this.context.execution?.toolMs ?? Infinity));
       const signal = AbortSignal.any([parent, timeout]);
-      if (descriptor.id !== 'programs.run') {
+      if (descriptor.id !== 'programs.run' && !delegate) {
         const resource = step.args?.sessionId ?? step.args?.tabId ??
           (step.args?.args as Record<string, unknown> | undefined)?.tabId;
         const locks = typeof resource === 'string'
@@ -637,6 +640,9 @@ export class ExecutionEngine {
               }
             },
             programId: program?.id,
+            ...(descriptor.dependency === 'delegate' && { delegateMcp: (target: ResolvedModel, instruction: string) =>
+              runMcpDelegate(this.tools, this.tools.delegatedAi, this.request, this.context, signal, this.emit,
+                target, instruction, (child) => this.run(child, delegates, discovered, { id, signal })) }),
           }));
         raw = await waitForTool(operation, signal);
       } catch (error) {

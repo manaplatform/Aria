@@ -11,6 +11,7 @@ interface Definition {
   description: string;
   schema: JSONSchema7;
   deferred: boolean;
+  resultSchema?: Record<string, unknown> | boolean;
   callers?: ('direct' | 'programmatic')[];
   outputSchema?: JSONSchema7;
 }
@@ -50,7 +51,7 @@ const aria: DiscoveryProtocol = {
       }),
     }),
   selection: (input) => selection.parse(input).ids,
-  result: (items) => ({ loaded: items.map(({ id, name }) => ({ id, name })) }),
+  result: (items) => ({ loaded: items.map(({ id, name, resultSchema }) => ({ id, name, ...(resultSchema !== undefined && { resultSchema }) })) }),
   prune() {},
   accepts: () => true,
   supports: () => true,

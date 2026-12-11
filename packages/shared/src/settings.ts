@@ -13,6 +13,8 @@ export const settingsCategoryIds = [
   'memory',
   'integrations',
   'connectors',
+  'mcp-servers',
+  'mcp-credentials',
   'browser',
   'weather',
   'desktop',

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { mcpHostPayload, mcpHostResult } from './mcp.js';
 import { connectorInventory } from './connectors/index.js';
 import {
   openAIRuntimeFeatureSchema,
@@ -63,6 +64,7 @@ export const toolPolicySchema = z.strictObject({
   discovery: toolDiscoverySchema,
   nativeVerified: z.boolean().optional(),
   desktopRuntime: z.boolean().optional(),
+  mcp: z.boolean().optional(),
   weatherEnabled: z.boolean().optional(),
   dockerConfigured: z.boolean().optional(),
   localShell: z.boolean().optional(),
@@ -201,6 +203,7 @@ const scope = {
   voiceSessionId: identifier.optional(),
 };
 export const capabilityHostRequest = z.discriminatedUnion('type', [
+  mcpHostPayload.extend({ ...scope, id: z.uuid(), type: z.literal('mcp') }),
   runtimeCallSchema.extend({ ...scope, id: z.string().uuid(), type: z.literal('runtime') }),
   z.strictObject({
     ...scope,
@@ -243,6 +246,7 @@ export const capabilityHostReply = z.discriminatedUnion('ok', [
     id: z.string().uuid(),
     ok: z.literal(true),
     runtime: runtimeResultSchema.optional(),
+    mcp: mcpHostResult.optional(),
     checkpointed: z.boolean().optional(),
     content: z
       .strictObject({

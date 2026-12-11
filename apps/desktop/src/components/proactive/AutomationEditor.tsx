@@ -1,3 +1,4 @@
+import { McpScopeFields, McpScopeSummary, mcpScopeFromForm } from './McpScopeFields';
 import { useState, type FormEvent } from 'react';
 import {
   defaultProactiveLimits,
@@ -75,7 +76,8 @@ export default function AutomationEditor({
     const origins = get('origins').split(/\s+/).filter(Boolean);
     const expiration = get('expiration');
     let connector: ConnectorJobGrant | undefined;
-    try { connector = connectorScopeFromForm(form); }
+    let mcp;
+    try { connector = connectorScopeFromForm(form); mcp = mcpScopeFromForm(form); }
     catch { setError('Select GitHub repositories and operations for this automation.'); return; }
     const parsed =
       parsedTrigger.success &&
@@ -88,6 +90,7 @@ export default function AutomationEditor({
           publicSearch: form.has('search'),
           memory: form.has('memory'),
           connector,
+          mcp,
           publicOrigins: [
             ...new Set(origin && kind === 'condition' ? [...origins, origin] : origins),
           ],
@@ -145,6 +148,7 @@ export default function AutomationEditor({
             ))}
           </ul>
         )}
+        {!!checked.scope.mcp?.length && <McpScopeSummary value={checked.scope.mcp} />}
         {checked.scope.connector && <ConnectorScopeSummary value={checked.scope.connector} />}
         <div className="proactive-controls">
           <Button onClick={() => setChecked(undefined)}>Back</Button>
@@ -465,6 +469,7 @@ export default function AutomationEditor({
           </label>
         </>
       )}
+      <McpScopeFields value={draft?.scope.mcp} />
       <ConnectorScopeFields value={draft?.scope.connector}
         watchedRepository={kind === 'github_watch' ? previous?.kind === 'github_watch' ? previous.repository : null : undefined} />
       {error && <p role="alert">{error}</p>}

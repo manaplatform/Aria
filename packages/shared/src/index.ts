@@ -1,3 +1,5 @@
+import type { McpSettingsCommand, McpSettingsView } from './mcp.js';
+export * from './mcp.js';
 import type { ConnectorCommand, ConnectorSnapshot, ConnectorActivity } from './connectors/index.js';
 export * from './proactive.js';
 import type { PersonaSettings, CommunicationProposal } from './persona.js';
@@ -451,6 +453,7 @@ export interface UpdateState {
   error?: string;
 }
 export interface DesktopBridge {
+  mcpSettings(input: McpSettingsCommand): Promise<McpSettingsView>;
   connectors(input: ConnectorCommand): Promise<ConnectorSnapshot>;
   connectorActivity(id: string): Promise<ConnectorActivity[]>;
   onConnectorsChanged(callback: (state: ConnectorSnapshot) => void): () => void;

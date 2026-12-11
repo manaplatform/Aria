@@ -65,3 +65,5 @@ pnpm --filter @aria/desktop exec playwright test connectors.electron.ts --grep '
 ```
 
 Verify GitHub organization approval, selected repository enforcement, and one disposable mutation in staging before production enablement.
+
+Third-party MCP servers use **Settings → Capabilities → MCP Servers** and **Credentials & Tokens**. GitHub Connect continues to use the bundled GitHub App and its repository-scoped grants. Both integrations execute through the shared Conductor runtime. [MCP integration](mcp-integration.md)
