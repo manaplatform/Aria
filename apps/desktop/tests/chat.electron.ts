@@ -137,6 +137,15 @@ test('uses a cached native weather forecast in ordinary chat without browser act
         next_1_hours: { summary: { symbol_code: 'clearsky_day' }, details: { precipitation_amount: 0 } } } }] } },
   } }));
   await launch();
+  // Reproduce a checkpoint taking longer than the original bridge deadline.
+  await app.evaluate(({ safeStorage }) => {
+    const encrypt = safeStorage.encryptStringAsync;
+    safeStorage.encryptStringAsync = async (value) => {
+      safeStorage.encryptStringAsync = encrypt;
+      await new Promise<void>((resolve) => setTimeout(resolve, 5500));
+      return encrypt.call(safeStorage, value);
+    };
+  });
   const prompt = 'What is the weather in Oslo today?';
   fixture.queueTool(prompt, 'find_capabilities', { query: '', ids: ['weather.current'] });
   fixture.queueTool(prompt, 'load_capabilities', { ids: ['weather.current'] });
@@ -152,10 +161,16 @@ test('uses a cached native weather forecast in ordinary chat without browser act
     return undefined;
   });
   await send(prompt);
-  await expect(page.locator('.from-assistant').last()).toContainText('Estimated temperature: 10°C');
-  await expect(page.locator('.weather-card')).toContainText('MET Norway');
-  const events = await page.evaluate(async () => (await window.aria!.load()).data.chat.messages.at(-1)?.activity ?? []);
-  expect(events.some((item) => item.target === 'weather.current' && item.status === 'completed')).toBe(true);
+  const answer = page.locator('.from-assistant').last();
+  await expect(answer).toHaveAttribute('data-status', 'completed', { timeout: managedTurnTimeout });
+  await expect(answer).toContainText('Estimated temperature: 10°C');
+  await expect(answer.locator('.weather-card')).toContainText('MET Norway');
+  expect(await savedExecutionState()).toBe('completed');
+  const readActivity = () => page.evaluate(async () => (await window.aria!.load()).data.chat.messages.at(-1)?.activity ?? []);
+  await expect.poll(readActivity).toEqual(expect.arrayContaining([
+    expect.objectContaining({ target: 'weather.current', status: 'completed' }),
+  ]));
+  const events = await readActivity();
   expect(events.some((item) => item.target.startsWith('browser.'))).toBe(false);
 });
 
@@ -2013,7 +2028,8 @@ test('requires native approval for explicit memory mutations through Conductor',
   });
   prepare(updatePrompt);
   await send(updatePrompt);
-  await expect(page.locator('.from-assistant[data-status="failed"]')).toHaveCount(1);
+  const answer = page.locator('.from-assistant').last();
+  await expect(answer).toHaveAttribute('data-status', 'failed', { timeout: managedTurnTimeout });
   expect((await page.evaluate(() => window.aria!.searchMemories({}))).records).toEqual([]);
 
   await app.evaluate(({ dialog }) => {
@@ -2022,7 +2038,7 @@ test('requires native approval for explicit memory mutations through Conductor',
   const retryPrompt = 'Remember the Thursday release window.';
   prepare(retryPrompt);
   await send(retryPrompt);
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1);
+  await expect(answer).toHaveAttribute('data-status', 'completed', { timeout: managedTurnTimeout });
   await expect.poll(() => page.evaluate(async () => (await window.aria!.searchMemories({})).records))
     .toMatchObject([{ confirmation: 'confirmed', value: candidate }]);
 });

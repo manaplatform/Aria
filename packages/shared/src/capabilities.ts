@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { mcpHostPayload, mcpHostResult } from './mcp.js';
 import { connectorInventory } from './connectors/index.js';
 import {
+  executionLimits,
   openAIRuntimeFeatureSchema,
   runtimeCallSchema,
   runtimeResultSchema,
@@ -274,4 +275,16 @@ export const capabilityHostReply = z.discriminatedUnion('ok', [
   }),
 ]);
 export type CapabilityHostRequest = z.infer<typeof capabilityHostRequest>;
+export type CapabilityHostCommand = CapabilityHostRequest extends infer Request
+  ? Request extends { id: string }
+    ? Omit<Request, 'id'>
+    : never
+  : never;
 export type CapabilityHostReply = z.infer<typeof capabilityHostReply>;
+
+export function capabilityHostTimeoutMs(command: CapabilityHostCommand) {
+  if (command.type === 'runtime' || (command.type === 'mcp' && command.command.action === 'invoke'))
+    return executionLimits.operationMs;
+  // A checkpoint waits for OS-backed encryption and a local database transaction.
+  return command.type === 'checkpoint' ? 15_000 : 5000;
+}

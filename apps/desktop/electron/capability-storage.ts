@@ -7,8 +7,8 @@ import { z } from 'zod';
 import {
   builtinSourceSkill,
   capabilityHostRequest,
+  capabilityHostTimeoutMs,
   capabilityId,
-  executionLimits,
   openAIRuntimeFeatureSchema,
   defaultProgramSettings,
   programSettingsSchema,
@@ -488,7 +488,7 @@ export function openCapabilityBridge(
     const signal = AbortSignal.any([
       parent,
       controller.signal,
-      AbortSignal.timeout(request.type === 'runtime' || request.type === 'mcp' && request.command.action === 'invoke' ? executionLimits.operationMs : 5000),
+      AbortSignal.timeout(capabilityHostTimeoutMs(request)),
     ]);
     const execute = async (): Promise<CapabilityHostReply> => {
       const { id } = request;
