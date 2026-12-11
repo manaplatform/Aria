@@ -3,11 +3,11 @@ import { Injectable, type OnModuleDestroy } from '@nestjs/common';
 import {
   capabilityHostReply,
   capabilityHostEvent,
+  capabilityHostTimeoutMs,
   type ConnectorInventory,
-  executionLimits,
   defaultToolPolicy,
   toolPolicySchema,
-  type CapabilityHostRequest,
+  type CapabilityHostCommand,
   type CapabilityHostReply,
   type ToolProblem,
 } from '@aria/shared';
@@ -15,14 +15,9 @@ import type { BrowserPort } from '../web/browser-port.client';
 import { RunError } from './run-assets';
 import { StandaloneDispatch } from './standalone-dispatch';
 
-type HostCommand = CapabilityHostRequest extends infer Request
-  ? Request extends { id: string }
-    ? Omit<Request, 'id'>
-    : never
-  : never;
-type RuntimeCommand = Extract<HostCommand, { type: 'runtime' }>;
-type McpCommand = Extract<HostCommand, { type: 'mcp' }>;
-type CheckpointCommand = Extract<HostCommand, { type: 'checkpoint' }>;
+type RuntimeCommand = Extract<CapabilityHostCommand, { type: 'runtime' }>;
+type McpCommand = Extract<CapabilityHostCommand, { type: 'mcp' }>;
+type CheckpointCommand = Extract<CapabilityHostCommand, { type: 'checkpoint' }>;
 
 export class ToolError extends RunError {
   constructor(
@@ -78,7 +73,7 @@ export class CapabilityHost implements OnModuleDestroy {
     port.start();
   }
 
-  async request(command: Exclude<HostCommand, RuntimeCommand>, signal: AbortSignal) {
+  async request(command: Exclude<CapabilityHostCommand, RuntimeCommand>, signal: AbortSignal) {
     return (await this.dispatch(command, signal))?.content;
   }
 
@@ -99,7 +94,7 @@ export class CapabilityHost implements OnModuleDestroy {
     return (await this.dispatch(command, signal))?.checkpointed === true;
   }
 
-  private async dispatch(command: HostCommand, signal: AbortSignal, progress?: (event: 'approval' | 'dispatch') => void) {
+  private async dispatch(command: CapabilityHostCommand, signal: AbortSignal, progress?: (event: 'approval' | 'dispatch') => void) {
     signal.throwIfAborted();
     const port = this.port;
     if (!port) {
@@ -122,7 +117,7 @@ export class CapabilityHost implements OnModuleDestroy {
     const id = randomUUID();
     const deadline = AbortSignal.any([
       signal,
-      AbortSignal.timeout(command.type === 'runtime' || command.type === 'mcp' && command.command.action === 'invoke' ? executionLimits.operationMs : 5000),
+      AbortSignal.timeout(capabilityHostTimeoutMs(command)),
     ]);
     const reply = await new Promise<CapabilityHostReply | undefined>((resolve) => {
       const cancel = () => {
