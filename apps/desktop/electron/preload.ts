@@ -136,6 +136,10 @@ const bridge: DesktopBridge = {
     ipcRenderer.on('aria:live-event', listener);
     return () => ipcRenderer.removeListener('aria:live-event', listener);
   },
+  startupHealth: () => ipcRenderer.invoke('aria:startup-health'),
+  refreshStartup: () => ipcRenderer.invoke('aria:startup-refresh'),
+  retryStartup: () => ipcRenderer.invoke('aria:startup-retry'),
+  refreshMcpHealth: () => ipcRenderer.invoke('aria:startup-refresh-mcp'),
   mcpSettings: (input) => ipcRenderer.invoke('aria:mcp-settings', input),
   connectors: (input) => ipcRenderer.invoke('aria:connectors', input),
   connectorActivity: (id) => ipcRenderer.invoke('aria:connector-activity', id),

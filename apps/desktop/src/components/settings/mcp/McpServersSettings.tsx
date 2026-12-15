@@ -12,7 +12,7 @@ const states = { idle: 'Idle', connecting: 'Connecting', connected: 'Connected',
 const transports = { http: 'Streamable HTTP', sse: 'Legacy HTTP + SSE', stdio: 'Local stdio' };
 
 export default function McpServersSettings() {
-  const { view, busy, error, submit } = useMcpSettings();
+  const { view, busy, error, submit, refreshServers } = useMcpSettings();
   const [editor, setEditor] = useState<Server | 'new'>();
   const [deletion, setDeletion] = useState<Server>();
   const [test, setTest] = useState<{ server: Server; definition: Definition }>();
@@ -40,6 +40,7 @@ export default function McpServersSettings() {
             <option value="">All statuses</option>
             {Object.entries(states).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void refreshServers()}>Refresh MCP Servers</Button>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setTransfer('import'); setJson(''); setTransferError(''); }}>Import JSON</Button>
           <Button size="sm" variant="secondary" disabled={busy || !servers.length} onClick={() => {
             setTransfer('export'); setTransferError('');

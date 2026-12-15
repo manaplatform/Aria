@@ -87,6 +87,64 @@ describe('desktop MCP runtime', () => {
     expect(store.exists()).toBe(false);
   });
 
+  it('bootstraps authorized inventories before any chat discovery and deduplicates concurrent requests', async () => {
+    const fixture = await createMcpFixture();
+    const server = await add(fixture, 'http');
+    await manager.close();
+    const previousLists = fixture.methods.filter((method) => method === 'tools/list').length;
+    manager = new McpManager(new McpStore(store, cipher), {
+      primary: () => actor,
+      approve: async () => { throw new Error('Startup must not request approval'); },
+      open: async () => { throw new Error('Startup must not open authorization'); },
+    });
+    await Promise.all([manager.refreshAllAtStartup(), manager.refreshAllAtStartup()]);
+    expect(fixture.methods.filter((method) => method === 'tools/list')).toHaveLength(previousLists + 1);
+    const snapshot = await manager.getInventoryStatus();
+    expect(snapshot.servers.find((item) => item.id === server.id)).toMatchObject({ inventoryState: 'ready', authorized: true });
+  });
+
+  it('does not bootstrap when automatic discovery is disabled', async () => {
+    const fixture = await createMcpFixture();
+    await add(fixture, 'http');
+    await manager.settings({ action: 'automatic', enabled: false });
+    await manager.close();
+    const lists = fixture.methods.filter((method) => method === 'tools/list').length;
+    manager = new McpManager(new McpStore(store, cipher), {
+      primary: () => actor, approve: async () => { throw new Error('Unexpected approval'); },
+      open: async () => { throw new Error('Unexpected authorization'); },
+    });
+    await manager.refreshAllAtStartup(true);
+    expect(fixture.methods.filter((method) => method === 'tools/list')).toHaveLength(lists);
+  });
+
+  it('bootstraps a server granted to a configured delegated model', async () => {
+    const fixture = await createMcpFixture();
+    await add(fixture, 'http');
+    await manager.close();
+    const lists = fixture.methods.filter((method) => method === 'tools/list').length;
+    manager = new McpManager(new McpStore(store, cipher), {
+      primary: () => ({ ...actor, key: 'different-primary' }),
+      identities: () => [{ ...actor, primary: false, label: 'Delegate' }],
+      approve: async () => { throw new Error('Unexpected approval'); },
+      open: async () => { throw new Error('Unexpected authorization'); },
+    });
+    await manager.refreshAllAtStartup();
+    expect(fixture.methods.filter((method) => method === 'tools/list')).toHaveLength(lists + 1);
+  });
+
+  it('refreshes a changed inventory in the background without a chat request', async () => {
+    const fixture = await createMcpFixture({ transport: 'sse' });
+    const server = await add(fixture, 'sse');
+    const before = server.definitions.find(({ kind }) => kind === 'tool')!.revision;
+    fixture.notifyChanged();
+    await vi.waitFor(async () => {
+      const snapshot = await manager.getInventoryStatus();
+      const current = snapshot.servers.find((item) => item.id === server.id)!;
+      expect(current.inventoryState).toBe('ready');
+      expect(current.definitions.find(({ kind }) => kind === 'tool')!.revision).not.toBe(before);
+    }, { timeout: 3000 });
+  });
+
   it('negotiates HTTP and legacy SSE independently, with identical remote tool names and bounded definitions', async () => {
     const first = await add(await createMcpFixture({ token }), 'http', true);
     const second = await add(await createMcpFixture({ transport: 'sse' }), 'sse');

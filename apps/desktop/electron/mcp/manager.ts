@@ -131,6 +131,8 @@ export class McpManager {
   private readonly sessions = new Map<string, State>();
   private readonly shutdown = new AbortController();
   private readonly scopes = new Map<string, Map<string, string>>();
+  private readonly scheduled = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly retries = new Map<string, number>();
 
   constructor(
     readonly store: McpStore,
@@ -153,6 +155,61 @@ export class McpManager {
 
   configured() {
     return this.store.automatic() && this.store.servers().some((server) => server.enabled && server.models.length > 0);
+  }
+
+  private eligible(server: SavedMcpServer) {
+    const actor = this.host.primary();
+    const keys = new Set([...(this.host.identities?.() ?? []).map((identity) => identity.key), ...(actor ? [actor.key] : [])]);
+    return this.store.automatic() && server.enabled && server.config.policy !== 'deny' && server.models.some((key) => keys.has(key));
+  }
+
+  /** Reconcile only previously authorized servers; never prompt during background refresh. */
+  async refreshServer(id: string, force = false) {
+    const server = this.store.find(id);
+    if (!server || !this.eligible(server) || this.shutdown.signal.aborted) return;
+    const state = this.state(server);
+    if (force) { state.expires = 0; state.retryAt = 0; this.retries.delete(id); }
+    try { await this.refresh(server, state); this.retries.delete(id); }
+    catch (error) {
+      if (!state.controller.signal.aborted) {
+        state.issue = message(error);
+        const attempts = this.retries.get(id) ?? 0;
+        if (state.status !== 'auth-required' && attempts < 3) {
+          this.retries.set(id, attempts + 1);
+          const delay = Math.max(state.retryAt - Date.now(), 1000 * 2 ** attempts) + Math.random() * 500;
+          this.scheduleRefresh(id, delay);
+        }
+      }
+    }
+  }
+
+  async refreshAllAtStartup(force = false) {
+    const servers = this.store.servers().filter((server) => this.eligible(server));
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, servers.length) }, async () => {
+      while (next < servers.length && !this.shutdown.signal.aborted) {
+        const server = servers[next++];
+        if (server) await this.refreshServer(server.id, force);
+      }
+    }));
+  }
+
+  invalidateServer(id: string) {
+    const state = this.sessions.get(id);
+    if (state && !state.controller.signal.aborted) this.invalidate(state);
+  }
+
+  getInventoryStatus() { return this.snapshot(); }
+
+  private scheduleRefresh(id: string, delay = 250) {
+    if (this.shutdown.signal.aborted || this.scheduled.has(id)) return;
+    const timer = setTimeout(() => {
+      this.scheduled.delete(id);
+      const state = this.sessions.get(id);
+      void Promise.resolve(state?.refresh).catch(() => undefined).then(() => this.refreshServer(id));
+    }, delay);
+    timer.unref();
+    this.scheduled.set(id, timer);
   }
 
   release(request: string) {
@@ -204,6 +261,9 @@ export class McpManager {
 
   async close() {
     this.shutdown.abort();
+    for (const timer of this.scheduled.values()) clearTimeout(timer);
+    this.scheduled.clear();
+    this.retries.clear();
     await Promise.allSettled([...this.sessions.values()].map((state) => this.closeState(state)));
     this.sessions.clear();
     this.scopes.clear();
@@ -305,9 +365,10 @@ export class McpManager {
           versionNegotiation: config.transport === 'sse' ? { mode: 'legacy' }
             : { mode: 'auto', probe: { timeoutMs: Math.min(1500, config.timeoutMs) } },
         });
-        client.setNotificationHandler('notifications/tools/list_changed', () => this.invalidate(state));
-        client.setNotificationHandler('notifications/resources/list_changed', () => this.invalidate(state));
-        client.setNotificationHandler('notifications/prompts/list_changed', () => this.invalidate(state));
+        const changed = () => { this.invalidate(state); this.scheduleRefresh(server.id); };
+        client.setNotificationHandler('notifications/tools/list_changed', changed);
+        client.setNotificationHandler('notifications/resources/list_changed', changed);
+        client.setNotificationHandler('notifications/prompts/list_changed', changed);
         client.onerror = (error) => this.record(server, state, 'connection.error', undefined, undefined, httpCode(error));
         client.onclose = () => {
           if (state.client !== client) return;
@@ -316,6 +377,7 @@ export class McpManager {
           this.invalidate(state);
           state.retryAt = Date.now() + 1000;
           this.record(server, state, 'connection.closed');
+          if (!state.controller.signal.aborted) this.scheduleRefresh(server.id, 1200);
         };
         return client;
       };
@@ -567,7 +629,9 @@ export class McpManager {
       this.store.setAutomatic(input.enabled);
       if (!input.enabled) {
         this.scopes.clear();
-        this.sessions.forEach((state) => state.active.forEach((controller) => controller.abort()));
+        for (const timer of this.scheduled.values()) clearTimeout(timer);
+        this.scheduled.clear();
+        await Promise.allSettled([...this.sessions.values()].map((state) => this.closeState(state)));
       }
       return this.snapshot();
     }

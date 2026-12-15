@@ -4,6 +4,9 @@
 
 ### 0.5.1
 
+- Start authorized MCP inventory checks with the desktop runtime and refresh changed inventories in the background.
+- Show basic startup and tool-check health in Conductor Settings with manual refresh and retry controls.
+
 - Discover larger and paginated MCP inventories without silently losing tools, and report incomplete inventories and server access failures.
 - Recover transient inventory failures and expired sessions safely while preserving Conductor authorization, schema review, and uncertain-write protections.
 - Show MCP inventory readiness and refresh information in Settings and retain tool metadata and privacy-safe diagnostics.
