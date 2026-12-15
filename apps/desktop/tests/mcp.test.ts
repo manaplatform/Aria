@@ -133,6 +133,76 @@ describe('desktop MCP runtime', () => {
     expect((await invoke(definition, { query: 'modern' })).result?.text).toBe('Modern fixture: modern');
   });
 
+  it.each([undefined, 40])('discovers a large inventory with page size %s', async (pageSize) => {
+    const server = await add(await createMcpFixture({ token, toolName: 'blogs_list', toolCount: 212, pageSize }), 'http', true);
+    expect(server.definitions.filter(({ kind }) => kind === 'tool')).toHaveLength(212);
+    const target = server.definitions.find(({ name }) => name === 'blogs_list')!;
+    expect(target).toBeDefined();
+    expect((await dispatch({ action: 'catalog', query: 'blogs_list', offset: 0 })).cards).toContainEqual(expect.objectContaining({ id: target.id }));
+    await review(server.id, target);
+    expect((await invoke(target, { query: 'record' })).result?.text).toContain('Fixture record: record');
+  });
+
+  it('reports an incomplete inventory instead of silently discarding definitions', async () => {
+    const server = await add(await createMcpFixture({ toolCount: 1100 }), 'http');
+    expect(server.definitions.filter(({ kind }) => kind === 'tool')).toHaveLength(1024);
+    expect(server.inventoryState).toBe('degraded');
+    expect(server.issue).toContain('inventory is incomplete');
+    expect((await dispatch({ action: 'catalog', offset: 0 })).issues).toContainEqual(expect.objectContaining({ status: expect.stringContaining('incomplete') }));
+  });
+
+  it('refreshes inventory after a server is re-enabled', async () => {
+    const fixture = await createMcpFixture();
+    const server = await add(fixture, 'http');
+    await manager.settings({ action: 'enable', id: server.id, enabled: false });
+    const lists = fixture.methods.filter((method) => method === 'tools/list').length;
+    const enabled = await manager.settings({ action: 'enable', id: server.id, enabled: true });
+    expect(fixture.methods.filter((method) => method === 'tools/list')).toHaveLength(lists + 1);
+    expect(enabled.servers[0].inventoryState).toBe('ready');
+    expect(enabled.servers[0].authorized).toBe(false);
+  });
+
+  it.each([404, 503])('recovers an inventory request after HTTP %s', async (status) => {
+    const fixture = await createMcpFixture();
+    const server = await add(fixture, 'http');
+    fixture.failOnce('tools/list', status);
+    const refreshed = await manager.settings({ action: 'refresh', id: server.id });
+    expect(refreshed.servers[0]).toMatchObject({ inventoryState: 'ready', issue: undefined });
+    expect(refreshed.servers[0].definitions.some(({ kind }) => kind === 'tool')).toBe(true);
+    if (status === 404) expect(diagnostics).toContainEqual(expect.objectContaining({ event: 'session.expired' }));
+  });
+
+  it('invalidates a reviewed schema after a tool-list change notification', async () => {
+    const fixture = await createMcpFixture({ transport: 'sse' });
+    const server = await add(fixture, 'sse');
+    const previous = server.definitions.find(({ kind }) => kind === 'tool')!;
+    await review(server.id, previous);
+    await dispatch({ action: 'catalog', offset: 0 });
+    fixture.notifyChanged();
+    await vi.waitFor(async () => {
+      const view = await manager.settings({ action: 'snapshot' });
+      expect(view.servers[0].inventoryState).toBe('degraded');
+    });
+    const catalog = await dispatch({ action: 'catalog', offset: 0 });
+    const changed = catalog.cards!.find(({ id }) => id === previous.id)!;
+    expect(changed.revision).not.toBe(previous.revision);
+    expect(changed.effect).toBe('consequential');
+    await expect(invoke(previous, { query: 'old' })).rejects.toMatchObject({ code: 'INVALID_REFERENCE' });
+  });
+
+  it('reports server-side scope denial without exposing its error payload', async () => {
+    const fixture = await createMcpFixture();
+    const server = await add(fixture, 'http');
+    const tool = server.definitions.find(({ kind }) => kind === 'tool')!;
+    await review(server.id, tool);
+    await dispatch({ action: 'catalog', offset: 0 });
+    fixture.rejectTool('FORBIDDEN');
+    await expect(invoke(tool, { query: 'restricted' })).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED', message: expect.stringContaining('credential scopes and resource access'),
+    });
+    expect(JSON.stringify(diagnostics)).not.toContain('private server details');
+  });
+
   it('explains a missing primary grant without querying the server or exposing its definitions', async () => {
     const fixture = await createMcpFixture({ transport: 'modern' });
     fixtures.push(fixture);

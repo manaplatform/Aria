@@ -63,6 +63,8 @@ export default function McpServersSettings() {
         <SettingsSection key={server.id} title={server.name} description={`${transports[server.transport]} · ${states[server.status]}`}>
           {server.description && <p>{server.description}</p>}
           {server.protocol && <p>Protocol {server.protocol}</p>}
+          <p>Inventory: {server.inventoryState} · {server.definitions.filter(({ kind }) => kind === 'tool').length} tools · Authentication: {server.auth.type === 'none' ? 'not configured' : server.status === 'auth-required' ? 'required' : server.status === 'connected' ? 'accepted' : 'not verified'} · Session: {server.status === 'connected' ? 'active' : 'inactive'}</p>
+          {server.lastInventoryAt && <p>Last successful inventory refresh: {new Date(server.lastInventoryAt).toLocaleString()}</p>}
           {server.issue && <p role="status">{server.issue}</p>}
           <SettingsToggle label={`Enable ${server.name}`} checked={server.enabled} disabled={busy}
             onChange={(enabled) => void submit({ action: 'enable', id: server.id, enabled })} />
@@ -72,7 +74,7 @@ export default function McpServersSettings() {
             <Button size="sm" disabled={busy || !server.enabled} onClick={() => void submit({ action: 'connect', id: server.id })}>
               {server.status === 'auth-required' ? 'Sign in' : server.status === 'connected' ? 'Reconnect' : 'Test connection'}
             </Button>
-            <Button size="sm" disabled={busy || !server.enabled} onClick={() => void submit({ action: 'refresh', id: server.id })}>Refresh inventory</Button>
+            <Button size="sm" disabled={busy || !server.enabled} onClick={() => void submit({ action: 'refresh', id: server.id })}>Refresh tools</Button>
             <Button size="sm" disabled={busy || !server.enabled} onClick={() => void submit({
               action: server.authorized ? 'revoke-primary' : 'authorize-primary', id: server.id,
             })}>{server.authorized ? 'Revoke primary access' : 'Authorize primary model'}</Button>

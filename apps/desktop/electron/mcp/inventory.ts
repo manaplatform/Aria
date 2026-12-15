@@ -22,6 +22,7 @@ type RemoteEntry = {
   kind: McpDefinition['kind'];
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown> | boolean;
+  annotations?: McpDefinition['annotations'];
 };
 
 function entry(server: SavedMcpServer, identity: string, item: RemoteEntry) {
@@ -29,9 +30,9 @@ function entry(server: SavedMcpServer, identity: string, item: RemoteEntry) {
   const id = 'mcp.' + prefix + digest(JSON.stringify([server.id, item.kind, item.name])).slice(0, 48);
   const inputSchema = item.inputSchema ?? emptySchema;
   const outputSchema = item.outputSchema;
-  const revision = digest(JSON.stringify([server.revision, identity, item.name, item.description, item.label, inputSchema, outputSchema]));
+  const revision = digest(JSON.stringify([server.revision, identity, item.name, item.description, item.label, inputSchema, outputSchema, item.annotations]));
   const definition = mcpDefinition.parse({
-    id, revision, kind: item.kind, name: (item.label || item.name).slice(0, 200),
+    id, revision, kind: item.kind, name: item.name.slice(0, 200), remoteName: item.name, annotations: item.annotations,
     server: server.id, serverName: server.config.name, description: item.description?.slice(0, 1000) ?? '',
     effect: 'consequential', programmatic: false, timeoutMs: server.config.timeoutMs, inputSchema, outputSchema,
   });
@@ -46,18 +47,24 @@ export function validateDefinition(entry: Entry) {
   return entry.input = compileMcpSchema(entry.definition.inputSchema);
 }
 
+const maxEntries = 1024;
+const maxPages = 64;
 async function pages<T>(list: (cursor?: string) => Promise<{ items: T[]; nextCursor?: string }>) {
   const items: T[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
+  let partial = false;
   do {
     const page = await list(cursor);
-    items.push(...page.items.slice(0, 128 - items.length));
+    const remaining = maxEntries - items.length;
+    items.push(...page.items.slice(0, remaining));
+    if (page.items.length > remaining) partial = true;
     cursor = page.nextCursor;
-    if (cursor === undefined || cursors.has(cursor)) break;
+    if (cursor === undefined) break;
+    if (cursors.has(cursor) || cursors.size + 1 >= maxPages || items.length >= maxEntries) { partial = true; break; }
     cursors.add(cursor);
-  } while (cursors.size < 5 && items.length < 128);
-  return items;
+  } while (cursors.size < maxPages && items.length <= maxEntries);
+  return { items, partial };
 }
 
 const remoteSchema = z.union([z.record(z.string(), z.unknown()), z.boolean()]);
@@ -66,13 +73,20 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
   const serverInfo = client.getServerVersion();
   const identity = JSON.stringify([client.getNegotiatedProtocolVersion(), serverInfo?.name, serverInfo?.version]);
   const settings = { signal, timeout: server.config.timeoutMs, cacheMode: 'refresh' as const };
-  const groups = new Map<McpDefinition['kind'], Promise<RemoteEntry[]>>();
+  const groups = new Map<McpDefinition['kind'], Promise<{ items: RemoteEntry[]; partial: boolean }>>();
   if (capabilities?.tools) groups.set('tool', pages(async (cursor) => {
     const list = await client.listTools({ cursor }, settings);
     return { items: list.tools.map((tool) => ({
       kind: 'tool', name: tool.name, label: tool.title, description: tool.description,
       inputSchema: z.record(z.string(), z.unknown()).parse(tool.inputSchema),
       outputSchema: tool.outputSchema === undefined ? undefined : remoteSchema.parse(tool.outputSchema),
+      annotations: tool.annotations && {
+        ...(tool.annotations.title && { title: tool.annotations.title.slice(0, 200) }),
+        ...(tool.annotations.readOnlyHint !== undefined && { readOnlyHint: tool.annotations.readOnlyHint }),
+        ...(tool.annotations.destructiveHint !== undefined && { destructiveHint: tool.annotations.destructiveHint }),
+        ...(tool.annotations.idempotentHint !== undefined && { idempotentHint: tool.annotations.idempotentHint }),
+        ...(tool.annotations.openWorldHint !== undefined && { openWorldHint: tool.annotations.openWorldHint }),
+      },
     })), nextCursor: list.nextCursor };
   }));
   if (capabilities?.resources) {
@@ -118,10 +132,11 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
   const entries = new Map<string, Entry>();
   const ambiguous = new Set<string>();
   let skipped = failures.length;
-  for (const result of results) if (result.status === 'fulfilled') for (const item of result.value) {
-    if (entries.size >= 128) break;
+  let partial = results.some((result) => result.status === 'fulfilled' && result.value.partial);
+  for (const result of results) if (result.status === 'fulfilled') for (const item of result.value.items) {
+    if (entries.size >= maxEntries) { partial = true; break; }
     try {
-      if (!item.name || item.name.length > 2048) continue;
+      if (!item.name || item.name.length > 2048) { skipped++; continue; }
       const value = entry(server, identity, item);
       const id = value.definition.id;
       if (entries.has(id) || ambiguous.has(id)) {
@@ -131,5 +146,5 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
       } else entries.set(id, value);
     } catch { skipped++; }
   }
-  return { entries, skipped, failures, unavailable: failures.length > 0 && failures.length === results.length };
+  return { entries, skipped, failures, partial, unavailable: failures.length > 0 && failures.length === results.length };
 }

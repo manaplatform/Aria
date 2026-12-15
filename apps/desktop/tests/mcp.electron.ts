@@ -114,6 +114,12 @@ test('adds a bearer MCP server in Settings and combines its tool with native cal
     await expect(page.locator('.from-assistant .markdown').last()).toContainText('The fixture record is example and the calculation is 4.');
     expect(mcp.calls()).toBe(1);
     expect(JSON.stringify(provider.received)).not.toContain(token);
+    await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+    await navigation.getByRole('button', { name: 'About Aria', exact: true }).click();
+    const version = await app.evaluate(({ app: electronApp }) => electronApp.getVersion());
+    const rootVersion = JSON.parse(await readFile(path.resolve(__dirname, '../../..', 'package.json'), 'utf8')).version;
+    expect(version).toBe(rootVersion);
+    await expect(page.getByText(`Version ${version}`, { exact: false })).toBeVisible();
   } finally {
     await app.close();
     await provider.close();

@@ -141,6 +141,7 @@ When implementing AI features:
 
 ## Conductor tools and skills
 
+- Integrate MCP inventories and operations through the shared Tool Registry and Conductor execution lifecycle. Preserve server identity, schemas, authorization, inventory freshness, and effect receipts; never introduce an independent MCP execution path.
 - Conductor is the central orchestration authority. The configured primary chat model decides whether to answer directly, discover a tool, load a skill, invoke an authorized capability, or ask the user for information.
 - Register every tool with the shared registry and execution lifecycle. Declare its schema, permissions, provenance, side effects, dependencies, supported modes, and capability requirements. Add integration tests for its normal entry point and permission enforcement.
 - Keep Tool Search optional and model-driven. Load tool definitions, skill bodies, and skill resources progressively. Ordinary chat must work without tool invocation or project selection.

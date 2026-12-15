@@ -60,7 +60,7 @@ export class McpTurn {
         for (const card of page.cards ?? []) cards.set(card.id, card);
         for (const issue of page.issues ?? []) this.issues.set(issue.server, issue.status);
         offset = page.nextOffset ?? 0;
-      } while (offset > 0 && offset <= 512);
+      } while (offset > 0 && offset <= 16384);
       for (const card of cards.values()) this.cards.set(card.id, card);
     } catch (error) {
       signal.throwIfAborted();

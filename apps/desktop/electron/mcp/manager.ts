@@ -44,6 +44,7 @@ type State = {
   expires: number;
   active: Set<AbortController>;
   inventoryGeneration: number;
+  lastInventoryAt?: number;
   idle?: ReturnType<typeof setTimeout>;
   activity: Activity[];
   secrets: Set<string>;
@@ -139,7 +140,7 @@ export class McpManager {
       identities?: () => (Actor & { primary: boolean; label: string })[];
       approve: Dispatch['approve'];
       open: (url: string) => Promise<void>;
-      diagnostic?: (server: string, event: string, durationMs?: number, scope?: DiagnosticScope, protocol?: string, code?: string) => void;
+      diagnostic?: (server: string, event: string, durationMs?: number, scope?: DiagnosticScope, protocol?: string, code?: string, count?: number) => void;
     },
   ) {}
 
@@ -159,7 +160,7 @@ export class McpManager {
       if (id === request || id.startsWith(request + '/')) this.scopes.delete(id);
   }
 
-  private record(server: SavedMcpServer, state: State, event: string, started?: number, request?: Request, code?: string) {
+  private record(server: SavedMcpServer, state: State, event: string, started?: number, request?: Request, code?: string, count?: number) {
     const durationMs = started === undefined ? undefined : Date.now() - started;
     state.activity.unshift({ at: Date.now(), event, durationMs });
     state.activity.length = Math.min(30, state.activity.length);
@@ -168,7 +169,7 @@ export class McpManager {
       step: request.command.action === 'invoke' ? request.command.step : undefined,
     };
     this.host.diagnostic?.(server.id, event, durationMs, scope,
-      state.protocol && /^20\d\d-\d\d-\d\d$/.test(state.protocol) ? state.protocol : undefined, code);
+      state.protocol && /^20\d\d-\d\d-\d\d$/.test(state.protocol) ? state.protocol : undefined, code, count);
   }
 
   private state(server: SavedMcpServer) {
@@ -286,6 +287,7 @@ export class McpManager {
     const deadline = AbortSignal.any([lifetime, AbortSignal.timeout(interactive ? 120_000 : server.config.timeoutMs)]);
     state.status = 'connecting';
     this.record(server, state, state.failures ? 'connection.reconnecting' : 'connection.connecting');
+    this.record(server, state, 'connection.started');
     const setup = async () => {
       const { config } = server;
       const { Client, SSEClientTransport, StreamableHTTPClientTransport, UnauthorizedError } =
@@ -298,7 +300,7 @@ export class McpManager {
         return value;
       };
       const makeClient = () => {
-        const client = new Client({ name: 'Aria', version: this.host.version ?? '0.5.1' }, {
+        const client = new Client({ name: 'Aria', version: this.host.version ?? '0.0.0' }, {
           capabilities: {}, logger: {},
           versionNegotiation: config.transport === 'sse' ? { mode: 'legacy' }
             : { mode: 'auto', probe: { timeoutMs: Math.min(1500, config.timeoutMs) } },
@@ -400,6 +402,7 @@ export class McpManager {
         state.retryAt = 0;
         state.issue = undefined;
         this.record(server, state, 'protocol.negotiated');
+        this.record(server, state, 'connection.initialized', started);
         if (config.auth.type !== 'none' || config.environment.length) this.record(server, state, 'authentication.ready');
         this.record(server, state, 'connection.ready', started);
         const capabilities = client.getServerCapabilities();
@@ -450,14 +453,33 @@ export class McpManager {
     state.refresh = this.connect(server, state, interactive, secrets).then(async (client) => {
       const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(server.config.timeoutMs)]);
       const { inventory } = await import('./inventory');
-      const { entries, skipped, failures, unavailable } = await inventory(client, server, signal);
+      this.record(server, state, 'inventory.requested');
+      let outcome = await inventory(client, server, signal);
+      const retryable = outcome.failures.length > 0 && outcome.failures.every(({ error }) => {
+        const status = httpStatus(error);
+        return status === 404 || status === 408 || (status !== undefined && status >= 500);
+      });
+      if (retryable && !signal.aborted) {
+        if (outcome.failures.some(({ error }) => httpStatus(error) === 404) && !state.active.size && state.client === client) {
+          state.client = undefined;
+          await client.close().catch(() => undefined);
+          this.record(server, state, 'session.expired');
+          const replacement = await this.connect(server, state);
+          outcome = await inventory(replacement, server, signal);
+        } else if (!outcome.failures.some(({ error }) => httpStatus(error) === 404)) {
+          outcome = await inventory(client, server, signal);
+        }
+      }
+      const { entries, skipped, failures, partial, unavailable } = outcome;
       signal.throwIfAborted();
       if (generation !== state.inventoryGeneration)
         throw new RuntimeError('CAPABILITY_UNAVAILABLE', 'MCP inventory changed during discovery. Refresh again.');
       for (const { kind, error } of failures)
         this.record(server, state, `inventory.${kind}_failed`, undefined, undefined, httpCode(error));
       const failure = failures.find(({ kind }) => kind === 'tool') ?? failures[0];
-      const issue = failure && message(failure.error, 'MCP inventory could not be loaded. Refresh it in MCP Servers.');
+      const issue = failure ? message(failure.error, 'MCP inventory could not be loaded. Refresh it in MCP Servers.')
+        : partial ? 'MCP inventory is incomplete because the server exceeded discovery limits. Narrow its authorized scope.'
+        : skipped ? 'Some MCP definitions could not be loaded. Check the server inventory and schemas.' : undefined;
       state.issue = issue;
       if (unavailable && issue) {
         this.record(server, state, 'inventory.failed', started);
@@ -472,8 +494,11 @@ export class McpManager {
         return [id, cached?.definition.revision === entry.definition.revision ? cached : entry];
       }));
       state.expires = Date.now() + ttl;
+      if (!issue) state.lastInventoryAt = Date.now();
       this.touch(server, state);
-      this.record(server, state, skipped ? 'inventory.partial' : 'inventory.ready', started);
+      const toolCount = [...state.entries.values()].filter(({ definition }) => definition.kind === 'tool').length;
+      this.record(server, state, 'tool.registered', undefined, undefined, undefined, toolCount);
+      this.record(server, state, skipped || partial ? 'inventory.partial' : 'inventory.loaded', started, undefined, undefined, toolCount);
     }).finally(() => { state.refresh = undefined; });
     return state.refresh;
   }
@@ -502,6 +527,9 @@ export class McpManager {
           authorized: Boolean(actor && server.models.includes(actor.key)),
           status: server.enabled ? state?.status ?? 'idle' : 'disabled',
           protocol: state?.protocol, issue: state?.issue, activity: state?.activity ?? [],
+          inventoryState: !server.enabled || !state?.client ? 'disconnected' : state.refresh ? 'discovering'
+            : state.issue || state.expires <= Date.now() ? 'degraded' : 'ready',
+          lastInventoryAt: state?.lastInventoryAt,
           definitions: state && !state.controller.signal.aborted
             ? [...state.entries.values()].map((entry) => this.definition(server, entry)) : [],
         };
@@ -629,7 +657,11 @@ export class McpManager {
       const targets = input.enabled ? await this.verifyReferences({ ...server, ...verified }, signal) : [];
       if (this.requireServer(server.id).revision !== server.revision) throw new RuntimeError('CANCELLED', 'The MCP configuration changed.');
       targets.forEach(({ id, destination }) => this.store.bindCredential(id, destination));
-      this.replace(server, { ...verified, enabled: input.enabled });
+      const updated = this.replace(server, { ...verified, enabled: input.enabled });
+      if (input.enabled) {
+        try { await this.refresh(updated, this.state(updated)); }
+        catch (error) { return this.snapshot(message(error)); }
+      }
     }
     if (input.action === 'authorize-primary' || input.action === 'revoke-primary' || input.action === 'model-access') {
       const identity = () => input.action === 'model-access' ? this.host.identities?.().find((item) =>
@@ -843,13 +875,24 @@ export class McpManager {
       const kind = entry.definition.kind;
       let value;
       if (kind === 'tool') {
+        this.record(server, state, 'tool.invoked', started, request);
         const toolDefinition = {
           name: entry.remoteName, inputSchema: entry.definition.inputSchema, outputSchema: entry.definition.outputSchema,
         } as Tool;
         const call = () => client.callTool({ name: entry.remoteName, arguments: command.args }, { ...options, toolDefinition });
         value = effect === 'read' ? await call() : await executionRequest.run({ sent: false }, call);
-        if ('isError' in value && value.isError)
-          throw new RuntimeError('EXECUTION_FAILED', 'The MCP server reported a tool error.');
+        if ('isError' in value && value.isError) {
+          const content = value.content.find((block) => block.type === 'text');
+          let code: unknown;
+          if (content?.type === 'text') {
+            try { code = JSON.parse(content.text).code; } catch { /* Untrusted error content is not exposed. */ }
+          }
+          if (code === 'FORBIDDEN' || code === 'UNAUTHORIZED')
+            throw new RuntimeError('PERMISSION_DENIED', 'The MCP server denied this operation. Check the credential scopes and resource access.');
+          if (code === 'APPROVAL_REQUIRED')
+            throw new RuntimeError('PERMISSION_DENIED', 'The MCP server requires its own approval for this operation. Review it with the server administrator.');
+          throw new RuntimeError('EXECUTION_FAILED', 'The MCP server reported a tool error. Check the server and operation permissions.');
+        }
         if (entry.output && (!('structuredContent' in value) || !matchesSchema(entry.output, value.structuredContent)))
           throw new RuntimeError('INVALID_TOOL_OUTPUT', 'The MCP result does not match its output schema.');
       } else if (kind === 'prompt') {
@@ -875,6 +918,7 @@ export class McpManager {
       const text = redact(textBlocks.join('\n') || (structured === undefined ? 'The MCP server completed the request.' : JSON.stringify(structured)), state.secrets).slice(0, 16_000);
       if (reserved) runtime.settleDispatch(request.conversationId, logicalTurn, request.requestId, fingerprint, 'completed');
       this.record(server, state, 'operation.completed', started, request);
+      if (entry.definition.kind === 'tool') this.record(server, state, 'tool.completed', started, request);
       this.touch(server, state);
       return { result: {
         server: server.config.name, serverId: server.id, text, structured, private: !server.config.publicResults,
@@ -884,6 +928,7 @@ export class McpManager {
     } catch (error) {
       if (reserved) runtime.settleDispatch(request.conversationId, logicalTurn, request.requestId, fingerprint, 'uncertain');
       this.record(server, state, reserved ? 'operation.uncertain' : signal.aborted ? 'operation.cancelled' : 'operation.failed', started, request);
+      if (entry?.definition.kind === 'tool') this.record(server, state, 'tool.failed', started, request, httpCode(error));
       if (reserved) throw new RuntimeError('OUTCOME_UNCERTAIN', 'The MCP operation may have taken effect. Review the server before retrying.');
       if (!signal.aborted && !(error instanceof RuntimeError)) {
         const client = state.client;

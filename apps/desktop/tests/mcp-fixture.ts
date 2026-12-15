@@ -2,21 +2,23 @@ import { createServer, type ServerResponse } from 'node:http';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
-export async function createMcpFixture({ transport = 'http', token, deniedMethod, toolName = 'fixture_lookup' }: {
-  transport?: 'http' | 'sse' | 'modern'; token?: string; deniedMethod?: string; toolName?: string;
+export async function createMcpFixture({ transport = 'http', token, deniedMethod, toolName = 'fixture_lookup', toolCount = 1, pageSize }: {
+  transport?: 'http' | 'sse' | 'modern'; token?: string; deniedMethod?: string; toolName?: string; toolCount?: number; pageSize?: number;
 } = {}) {
   const methods: string[] = [];
   const received: unknown[] = [];
   let version = 0;
   let hang = false;
   let readCount = 0;
+  let failure: { method: string; status: number } | undefined;
+  let toolError: string | undefined;
   let sse: ServerResponse | undefined;
-  const tools = () => [{
-    name: toolName, description: 'Look up fixture records', inputSchema: {
+  const tools = () => Array.from({ length: toolCount }, (_, index) => ({
+    name: index === toolCount - 1 ? toolName : `fixture_${index}`, description: 'Look up fixture records', inputSchema: {
       type: 'object', properties: { query: { type: 'string', minLength: version + 1 } }, required: ['query'], additionalProperties: false,
     }, outputSchema: { type: 'object', required: ['value'], properties: { value: { type: 'string' } } },
     annotations: { readOnlyHint: true },
-  }];
+  }));
   const handler = createMcpHandler(() => {
     const server = new McpServer({ name: 'aria-mcp-fixture', version: '1' });
     server.registerTool(toolName, { description: 'Look up fixture records', inputSchema: z.object({ query: z.string() }) },
@@ -47,6 +49,12 @@ export async function createMcpFixture({ transport = 'http', token, deniedMethod
     const rpc = JSON.parse(body.toString());
     methods.push(rpc.method);
     received.push(rpc.params);
+    if (failure && failure.method === rpc.method) {
+      const status = failure.status;
+      failure = undefined;
+      res.writeHead(status).end();
+      return;
+    }
     if (rpc.method === deniedMethod) {
       res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({
         code: 'FIXTURE_BLOCKED', message: 'Private fixture denial details',
@@ -74,7 +82,12 @@ export async function createMcpFixture({ transport = 'http', token, deniedMethod
           serverInfo: { name: 'mcp-fixture', version: '1' },
         };
         break;
-      case 'tools/list': result = { tools: tools() }; break;
+      case 'tools/list': {
+        const offset = Number(rpc.params?.cursor ?? 0);
+        const end = pageSize ? offset + pageSize : toolCount;
+        result = { tools: tools().slice(offset, end), ...(end < toolCount && { nextCursor: String(end) }) };
+        break;
+      }
       case 'resources/list': result = { resources: [{ name: 'Fixture resource', uri: 'fixture://record' }] }; break;
       case 'resources/templates/list': result = { resourceTemplates: [{ name: 'Fixture template', uriTemplate: 'fixture://records/{key}' }] }; break;
       case 'resources/read': result = { contents: [{ uri: rpc.params.uri, text: 'Fixture resource contents.' }] }; break;
@@ -84,6 +97,10 @@ export async function createMcpFixture({ transport = 'http', token, deniedMethod
       case 'tools/call': {
         readCount++;
         if (hang) return;
+        if (toolError) {
+          result = { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: toolError, detail: 'private server details' }) }] };
+          break;
+        }
         result = { content: [{ type: 'text', text: 'Fixture record: ' + rpc.params.arguments.query + (token ? ' ' + token : '') }],
           structuredContent: { value: rpc.params.arguments.query } };
         break;
@@ -106,7 +123,10 @@ export async function createMcpFixture({ transport = 'http', token, deniedMethod
     methods, received,
     calls: () => readCount,
     change: () => { version++; },
+    notifyChanged: () => { version++; sse?.write('event: message\ndata: ' + JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }) + '\n\n'); },
+    rejectTool: (code: string) => { toolError = code; },
     hold: () => { hang = true; },
+    failOnce: (method: string, status: number) => { failure = { method, status }; },
     close: () => new Promise<void>((done) => {
       sse?.end();
       server.closeAllConnections();
