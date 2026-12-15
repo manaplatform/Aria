@@ -452,7 +452,18 @@ export interface UpdateState {
   progress?: number;
   error?: string;
 }
+export type StartupState = 'pending' | 'initializing' | 'ready' | 'degraded' | 'needs_attention' | 'failed' | 'disabled';
+export type StartupComponent = { state: StartupState; checkedAt?: number; reason?: string };
+export type StartupHealth = {
+  generation: number;
+  state: StartupState;
+  components: Record<'chat' | 'memory' | 'tools' | 'mcp' | 'github', StartupComponent>;
+};
 export interface DesktopBridge {
+  startupHealth(): Promise<StartupHealth>;
+  refreshStartup(): Promise<StartupHealth>;
+  retryStartup(): Promise<StartupHealth>;
+  refreshMcpHealth(): Promise<StartupHealth>;
   mcpSettings(input: McpSettingsCommand): Promise<McpSettingsView>;
   connectors(input: ConnectorCommand): Promise<ConnectorSnapshot>;
   connectorActivity(id: string): Promise<ConnectorActivity[]>;

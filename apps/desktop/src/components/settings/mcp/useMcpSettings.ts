@@ -22,6 +22,19 @@ export function useMcpSettings() {
     }
   }, []);
 
+  const refreshServers = useCallback(async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await desktop().refreshMcpHealth();
+      setView(await desktop().mcpSettings({ action: 'snapshot' }));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   useEffect(() => { void submit({ action: 'snapshot' }); }, [submit]);
-  return { view, busy, error, submit };
+  return { view, busy, error, submit, refreshServers };
 }

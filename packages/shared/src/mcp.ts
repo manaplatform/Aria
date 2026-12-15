@@ -56,12 +56,15 @@ export const mcpCard = z.strictObject({
   timeoutMs: z.number().int().min(1000).max(80_000),
 });
 export const mcpDefinition = mcpCard.extend({
+  remoteName: z.string().min(1).max(2048),
+  annotations: z.object({ title: z.string().max(200).optional(), readOnlyHint: z.boolean().optional(),
+    destructiveHint: z.boolean().optional(), idempotentHint: z.boolean().optional(), openWorldHint: z.boolean().optional() }).optional(),
   inputSchema: mcpJsonObject,
   outputSchema: z.union([mcpJsonObject, z.boolean()]).optional(),
 });
 export const mcpHostCommand = z.discriminatedUnion('action', [
   z.strictObject({
-    action: z.literal('catalog'), offset: z.number().int().min(0).max(2048).default(0),
+    action: z.literal('catalog'), offset: z.number().int().min(0).max(16384).default(0),
     query: z.string().max(240).optional(), ids: z.array(mcpCapabilityId).max(8).optional(),
   }),
   z.strictObject({ action: z.literal('definition'), capability: mcpCapabilityId, version: mcpRevision }),
@@ -83,7 +86,7 @@ export const mcpHostResult = z.strictObject({
     id: uuid, name, description: z.string().max(500), status: z.string().max(80), protocol: z.string().max(30).optional(),
   })).max(16).optional(),
   definition: mcpDefinition.optional(),
-  issues: z.array(z.strictObject({ server: name, status: z.string().max(80) })).max(16).optional(),
+  issues: z.array(z.strictObject({ server: name, status: z.string().max(200) })).max(16).optional(),
   result: z.strictObject({
     server: name,
     serverId: uuid,
@@ -139,6 +142,8 @@ export type McpSettingsView = {
     status: McpStatus;
     protocol?: string;
     issue?: string;
+    inventoryState: 'disconnected' | 'discovering' | 'ready' | 'degraded';
+    lastInventoryAt?: number;
     definitions: (McpDefinition & { policy: McpToolReview })[];
     activity: { at: number; event: string; durationMs?: number }[];
   })[];

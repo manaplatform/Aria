@@ -141,6 +141,7 @@ When implementing AI features:
 
 ## Conductor tools and skills
 
+- Integrate MCP inventories and operations through the shared Tool Registry and Conductor execution lifecycle. Preserve server identity, schemas, authorization, inventory freshness, and effect receipts; never introduce an independent MCP execution path.
 - Conductor is the central orchestration authority. The configured primary chat model decides whether to answer directly, discover a tool, load a skill, invoke an authorized capability, or ask the user for information.
 - Register every tool with the shared registry and execution lifecycle. Declare its schema, permissions, provenance, side effects, dependencies, supported modes, and capability requirements. Add integration tests for its normal entry point and permission enforcement.
 - Keep Tool Search optional and model-driven. Load tool definitions, skill bodies, and skill resources progressively. Ordinary chat must work without tool invocation or project selection.
@@ -227,3 +228,8 @@ When implementing AI features:
 - Use the existing Memory service to review source-backed communication proposals before they become cross-chat preferences. Keep temporary content, sensitive attributes, and credentials out of learning and diagnostics.
 - Treat generated components as untrusted declarative data. Validate the version, shape, size, references, and ownership before rendering or acting. Use approved React and SVG primitives and preserve Arabic-script and mixed-direction content.
 - Keep Conductor responsible for capability selection, execution, and approvals. A generated request enters normal chat after the user reviews and sends it. Ground data and operation state in observed inputs and receipts. Prefer prose when it meets the user's needs. See [Aria Persona](docs/persona.md).
+
+## Startup health
+
+- Coordinate startup checks in Electron main through `StartupCoordinator`; keep optional services from blocking ordinary chat and retain manager ownership of connections, permissions, and execution. Register new startup-relevant checks with the coordinator rather than starting duplicate workers.
+- Keep health statuses observational, sanitize diagnostics, cancel or fence work on shutdown, and preserve model-driven tool discovery and dispatch-time authorization. See [Startup health](docs/startup-health.md).

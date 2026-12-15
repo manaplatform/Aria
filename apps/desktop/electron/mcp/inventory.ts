@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { mcpDefinition, type McpDefinition } from '@aria/shared';
 import { type Client, UriTemplate } from '@modelcontextprotocol/client';
 import type { ValidateFunction } from 'ajv';
-import { digest, RuntimeError } from '../runtime/store';
+import { digest } from '../runtime/store';
 import { compileMcpSchema, inspectMcpSchema } from './schema';
 import type { SavedMcpServer } from './store';
 
@@ -22,6 +22,7 @@ type RemoteEntry = {
   kind: McpDefinition['kind'];
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown> | boolean;
+  annotations?: McpDefinition['annotations'];
 };
 
 function entry(server: SavedMcpServer, identity: string, item: RemoteEntry) {
@@ -29,9 +30,9 @@ function entry(server: SavedMcpServer, identity: string, item: RemoteEntry) {
   const id = 'mcp.' + prefix + digest(JSON.stringify([server.id, item.kind, item.name])).slice(0, 48);
   const inputSchema = item.inputSchema ?? emptySchema;
   const outputSchema = item.outputSchema;
-  const revision = digest(JSON.stringify([server.revision, identity, item.name, item.description, item.label, inputSchema, outputSchema]));
+  const revision = digest(JSON.stringify([server.revision, identity, item.name, item.description, item.label, inputSchema, outputSchema, item.annotations]));
   const definition = mcpDefinition.parse({
-    id, revision, kind: item.kind, name: (item.label || item.name).slice(0, 200),
+    id, revision, kind: item.kind, name: item.name.slice(0, 200), remoteName: item.name, annotations: item.annotations,
     server: server.id, serverName: server.config.name, description: item.description?.slice(0, 1000) ?? '',
     effect: 'consequential', programmatic: false, timeoutMs: server.config.timeoutMs, inputSchema, outputSchema,
   });
@@ -46,18 +47,24 @@ export function validateDefinition(entry: Entry) {
   return entry.input = compileMcpSchema(entry.definition.inputSchema);
 }
 
+const maxEntries = 1024;
+const maxPages = 64;
 async function pages<T>(list: (cursor?: string) => Promise<{ items: T[]; nextCursor?: string }>) {
   const items: T[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
+  let partial = false;
   do {
     const page = await list(cursor);
-    items.push(...page.items.slice(0, 128 - items.length));
+    const remaining = maxEntries - items.length;
+    items.push(...page.items.slice(0, remaining));
+    if (page.items.length > remaining) partial = true;
     cursor = page.nextCursor;
-    if (cursor === undefined || cursors.has(cursor)) break;
+    if (cursor === undefined) break;
+    if (cursors.has(cursor) || cursors.size + 1 >= maxPages || items.length >= maxEntries) { partial = true; break; }
     cursors.add(cursor);
-  } while (cursors.size < 5 && items.length < 128);
-  return items;
+  } while (cursors.size < maxPages && items.length <= maxEntries);
+  return { items, partial };
 }
 
 const remoteSchema = z.union([z.record(z.string(), z.unknown()), z.boolean()]);
@@ -65,24 +72,31 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
   const capabilities = client.getServerCapabilities();
   const serverInfo = client.getServerVersion();
   const identity = JSON.stringify([client.getNegotiatedProtocolVersion(), serverInfo?.name, serverInfo?.version]);
-  const settings = { signal, timeout: server.config.timeoutMs, cache: 'reload' as const };
-  const groups: Promise<RemoteEntry[]>[] = [];
-  if (capabilities?.tools) groups.push(pages(async (cursor) => {
+  const settings = { signal, timeout: server.config.timeoutMs, cacheMode: 'refresh' as const };
+  const groups = new Map<McpDefinition['kind'], Promise<{ items: RemoteEntry[]; partial: boolean }>>();
+  if (capabilities?.tools) groups.set('tool', pages(async (cursor) => {
     const list = await client.listTools({ cursor }, settings);
     return { items: list.tools.map((tool) => ({
       kind: 'tool', name: tool.name, label: tool.title, description: tool.description,
       inputSchema: z.record(z.string(), z.unknown()).parse(tool.inputSchema),
       outputSchema: tool.outputSchema === undefined ? undefined : remoteSchema.parse(tool.outputSchema),
+      annotations: tool.annotations && {
+        ...(tool.annotations.title && { title: tool.annotations.title.slice(0, 200) }),
+        ...(tool.annotations.readOnlyHint !== undefined && { readOnlyHint: tool.annotations.readOnlyHint }),
+        ...(tool.annotations.destructiveHint !== undefined && { destructiveHint: tool.annotations.destructiveHint }),
+        ...(tool.annotations.idempotentHint !== undefined && { idempotentHint: tool.annotations.idempotentHint }),
+        ...(tool.annotations.openWorldHint !== undefined && { openWorldHint: tool.annotations.openWorldHint }),
+      },
     })), nextCursor: list.nextCursor };
   }));
   if (capabilities?.resources) {
-    groups.push(pages(async (cursor) => {
+    groups.set('resource', pages(async (cursor) => {
       const list = await client.listResources({ cursor }, settings);
       return { items: list.resources.map((resource) => ({
         kind: 'resource', name: resource.uri, label: resource.name, description: resource.description,
       })), nextCursor: list.nextCursor };
     }));
-    groups.push(pages(async (cursor) => {
+    groups.set('template', pages(async (cursor) => {
       const list = await client.listResourceTemplates({ cursor }, settings);
       return { items: list.resourceTemplates.map((resource) => {
         const variables = new UriTemplate(resource.uriTemplate).variableNames;
@@ -96,7 +110,7 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
       }), nextCursor: list.nextCursor };
     }));
   }
-  if (capabilities?.prompts) groups.push(pages(async (cursor) => {
+  if (capabilities?.prompts) groups.set('prompt', pages(async (cursor) => {
     const list = await client.listPrompts({ cursor }, settings);
     return { items: list.prompts.map((prompt) => ({
       kind: 'prompt', name: prompt.name, label: prompt.title, description: prompt.description,
@@ -109,17 +123,20 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
       },
     })), nextCursor: list.nextCursor };
   }));
-  const results = await Promise.allSettled(groups);
+  const kinds = [...groups.keys()];
+  const results = await Promise.allSettled(groups.values());
   signal.throwIfAborted();
-  if (results.length && results.every((result) => result.status === 'rejected'))
-    throw new RuntimeError('CAPABILITY_UNAVAILABLE', 'The MCP server inventory is unavailable.');
+  const failures = results.flatMap((result, index) => result.status === 'rejected'
+    ? [{ kind: kinds[index]!, error: result.reason as unknown }]
+    : []);
   const entries = new Map<string, Entry>();
   const ambiguous = new Set<string>();
-  let skipped = results.filter((result) => result.status === 'rejected').length;
-  for (const result of results) if (result.status === 'fulfilled') for (const item of result.value) {
-    if (entries.size >= 128) break;
+  let skipped = failures.length;
+  let partial = results.some((result) => result.status === 'fulfilled' && result.value.partial);
+  for (const result of results) if (result.status === 'fulfilled') for (const item of result.value.items) {
+    if (entries.size >= maxEntries) { partial = true; break; }
     try {
-      if (!item.name || item.name.length > 2048) continue;
+      if (!item.name || item.name.length > 2048) { skipped++; continue; }
       const value = entry(server, identity, item);
       const id = value.definition.id;
       if (entries.has(id) || ambiguous.has(id)) {
@@ -129,5 +146,5 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
       } else entries.set(id, value);
     } catch { skipped++; }
   }
-  return { entries, skipped };
+  return { entries, skipped, failures, partial, unavailable: failures.length > 0 && failures.length === results.length };
 }

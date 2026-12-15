@@ -10,6 +10,7 @@ import {
   type RegistryInput,
   type RuntimeSettings,
   type ToolSettings,
+  type StartupHealth,
 } from '@aria/shared';
 import { desktop, errorMessage } from '../../../services/desktop';
 import { useChatStore } from '../../../stores/chatStore';
@@ -66,11 +67,20 @@ export default function ConductorSettings() {
   const [crossAttachments, setCrossAttachments] = useState(false);
 
   const [toolSettings, setToolSettings] = useState<ToolSettings>();
+  const [startupHealth, setStartupHealth] = useState<StartupHealth>();
   const [program, setProgram] = useState<ProgramSettings>(defaultProgramSettings);
   const [runtime, setRuntime] = useState<RuntimeSettings>();
   const [history, setHistory] = useState<ExecutionHistoryEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
+
+  useEffect(() => {
+    let mounted = true;
+    const refresh = () => void desktop().startupHealth().then((health) => { if (mounted) setStartupHealth(health); }).catch(() => undefined);
+    refresh();
+    const timer = window.setInterval(refresh, 3000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, []);
 
   useEffect(() => {
     void refreshProvider();
@@ -219,6 +229,25 @@ export default function ConductorSettings() {
             onChange={(next) => updatePrefs({ expandActivityByDefault: next })}
           />
         </SettingsGroup>
+      </SettingsSection>
+
+      <SettingsSection id="startup-health" title="Startup & Tool Health"
+        description="Recent local service and capability checks. MCP server details are available in MCP Servers.">
+        <p>Overall: {startupHealth?.state ?? 'checking'}</p>
+        {startupHealth && Object.entries(startupHealth.components).map(([name, component]) => (
+          <p key={name}>{name}: {component.state}{component.checkedAt ? ` · ${new Date(component.checkedAt).toLocaleString()}` : ''}
+            {component.reason ? ` · ${component.reason}` : ''}</p>
+        ))}
+        <div className="aria-connector-actions">
+          <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+            setStartupHealth(await desktop().refreshStartup());
+            setToolSettings(await desktop().toolSettings());
+          }, 'Capability checks refreshed.')}>Refresh All Tools</Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(async () => {
+            setStartupHealth(await desktop().retryStartup());
+          }, 'Failed checks retried.')}>Retry Failed</Button>
+          <Button size="sm" variant="secondary" onClick={() => navigateCategory('mcp-servers')}>MCP Servers</Button>
+        </div>
       </SettingsSection>
 
       <SettingsSection

@@ -13,6 +13,16 @@ test('adds a bearer MCP server in Settings and combines its tool with native cal
   const directory = await mkdtemp(path.join(os.tmpdir(), 'aria-mcp-electron-'));
   const provider = await createProviderFixture();
   const mcp = await createMcpFixture({ token });
+  const ungrantedPrompt = 'Can you look up a record with the MCP fixture?';
+  let missingGrant = false;
+  provider.queueTool(ungrantedPrompt, 'find_capabilities', { namespace: 'mcp', query: 'fixture lookup' });
+  provider.onToolResult(ungrantedPrompt, (raw) => {
+    const result = raw as { items?: unknown[]; mcpIssues?: { status: string }[] };
+    missingGrant = result.items?.length === 0 &&
+      Boolean(result.mcpIssues?.some(({ status }) => status.includes('Authorize the primary model')));
+    provider.finalReply(ungrantedPrompt, 'Authorize the primary model in MCP Servers.');
+    return undefined;
+  });
   const prompt = 'Find a record on the MCP fixture and calculate two plus two.';
   let capability = '';
   provider.queueTool(prompt, 'find_capabilities', { namespace: 'mcp', query: 'fixture lookup' });
@@ -67,6 +77,9 @@ test('adds a bearer MCP server in Settings and combines its tool with native cal
     await navigation.getByRole('button', { name: 'MCP Servers', exact: true }).click();
     await page.getByRole('button', { name: 'Add server', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Add MCP server' });
+    await dialog.getByRole('button', { name: 'Save and connect' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('Enter a Server URL.');
+    expect(mcp.methods).toHaveLength(0);
     await dialog.getByLabel('Server name').fill('Test MCP');
     await dialog.getByLabel('Server URL').fill(mcp.url);
     await dialog.getByLabel('Authentication').selectOption('bearer');
@@ -76,6 +89,16 @@ test('adds a bearer MCP server in Settings and combines its tool with native cal
     await dialog.getByRole('button', { name: 'Save and connect' }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByText('1 connected · 1 tools discovered')).toBeVisible();
+    await expect(page.getByText('Authorize the primary model to use this server in chat.')).toBeVisible();
+    const methods = [...mcp.methods];
+    await page.evaluate(() => { location.hash = '/chat'; });
+    await page.getByRole('textbox', { name: 'Message Aria' }).fill(ungrantedPrompt);
+    await page.getByRole('button', { name: 'Send message' }).click();
+    await expect(page.locator('.from-assistant .markdown').last()).toContainText('Authorize the primary model in MCP Servers.');
+    expect(missingGrant).toBe(true);
+    expect(mcp.methods).toEqual(methods);
+    await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+    await navigation.getByRole('button', { name: 'MCP Servers', exact: true }).click();
     await page.getByRole('button', { name: 'Authorize primary model' }).click();
     await expect(page.getByRole('button', { name: 'Revoke primary access' })).toBeVisible();
     await page.getByText('Tools, resources and prompts (4)', { exact: true }).click();
@@ -91,6 +114,12 @@ test('adds a bearer MCP server in Settings and combines its tool with native cal
     await expect(page.locator('.from-assistant .markdown').last()).toContainText('The fixture record is example and the calculation is 4.');
     expect(mcp.calls()).toBe(1);
     expect(JSON.stringify(provider.received)).not.toContain(token);
+    await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+    await navigation.getByRole('button', { name: 'About Aria', exact: true }).click();
+    const version = await app.evaluate(({ app: electronApp }) => electronApp.getVersion());
+    const rootVersion = JSON.parse(await readFile(path.resolve(__dirname, '../../..', 'package.json'), 'utf8')).version;
+    expect(version).toBe(rootVersion);
+    await expect(page.getByText(`Version ${version}`, { exact: false })).toBeVisible();
   } finally {
     await app.close();
     await provider.close();

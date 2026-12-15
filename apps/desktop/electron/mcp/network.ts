@@ -6,8 +6,8 @@ import { publicAddress } from '@aria/shared';
 import { RuntimeError } from '../runtime/store';
 
 export function remoteEndpoint(raw: string) {
-  const url = new URL(raw);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.search)
+  const url = URL.parse(raw);
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.search)
     throw new RuntimeError('INVALID_ARGUMENT', 'Use an HTTP or HTTPS MCP endpoint without credentials, query parameters or fragments.');
   return url;
 }

@@ -9,6 +9,8 @@ Aria uses the Model Context Protocol to access tools, resources, resource templa
 3. Test the connection, then open **Tools, resources and prompts** to review the inventory. Inspect argument and result schemas. Mark a tool **Reviewed read** only if you have confirmed from a trusted source that it leaves external state unchanged.
 4. Choose **Authorize primary model**. Review the tool policy and explicitly authorize a delegate if you want that model to use the server. Return to chat and ask for the task in your own words.
 
+The connection status reports the server handshake. Chat discovery also requires a grant for the active model. The server card shows when that grant is missing and reports inventory failures even when the handshake succeeded. An HTTP 403 indicates that the endpoint or its upstream gateway denied the request.
+
 A tool classified as **Requires approval** is available under **Ask before writes**. Review the exact arguments and destination before allowing it. A server's read-only annotation is a hint. The **Reviewed reads only** policy admits reviewed operations and the **Deny access** policy blocks all model calls. A Settings tool test uses the same policy and validation as a chat invocation.
 
 ## Configuration examples
@@ -26,6 +28,10 @@ Exported JSON contains server configuration and local credential references. Ari
 ## Execution and recovery
 
 Electron main owns transport sessions and encrypts credentials through the OS-backed store. The managed API receives bounded inventories and results through the existing private port. Configured permissions are checked again at dispatch. Configuration changes revoke old definitions and grants. When a tool definition changes, review its effect again. Aria handles modern stateless and older initialized sessions according to the protocol revision it negotiates.
+
+MCP definitions are deferred capabilities in the shared tool registry and execute through Conductor, not a separate agent. Inventory discovery follows cursors and keeps up to 1,024 definitions per server across tools, resources and prompts, with at most 64 pages per kind. If the server exceeds a limit, repeats a cursor, or supplies unusable definitions, Settings and capability discovery report an incomplete inventory. Narrow the server-side authorization scope or use a smaller inventory. Definition revisions include schemas and annotations, but read-only hints never replace user review. Transient inventory errors get one bounded retry; an expired session is reconnected during discovery only when no operation is active. Dispatched consequential operations are never replayed automatically.
+
+Settings distinguishes transport connection from inventory readiness and shows the last refresh and any actionable failure. An authenticated connection confirms neither a model grant nor permission for every server operation. Server scopes control which tools are listed; resource restrictions and authorization remain enforced by the server at execution.
 
 MCP content is external evidence. Private results are scoped to the authorized model and server and excluded from later turns' automatic transcript context. Live Voice uses public-result servers so it can speak the result through the configured voice provider. Tool-capable chat delegates require their own server grant. Managed programs can call reviewed reads from public-result servers. An Agenda task or automation runs only the exact MCP operations reviewed in its job scope. A consequential job action also needs one-use approval for the exact payload.
 

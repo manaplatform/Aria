@@ -1,3 +1,4 @@
+import { StartupCoordinator } from './startup-coordinator';
 import { RuntimeError } from './runtime/store';
 import { McpManager } from './mcp/manager';
 import { McpStore } from './mcp/store';
@@ -10,6 +11,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  net,
   Notification,
   powerMonitor,
   screen,
@@ -42,6 +44,7 @@ import { WebSettingsStorage } from './web-settings-storage';
 import { WeatherService } from './weather';
 import { ProviderStorage } from './provider-storage';
 import {
+  mcpSettingsCommand,
   browserCommandSchema,
   proactiveOperations,
   connectorCommand,
@@ -172,6 +175,9 @@ let loopRecovery: LoopRecovery;
 let approvals: OperationApproval;
 let connectors: ConnectorRegistry;
 let mcp: McpManager;
+let startup: StartupCoordinator | undefined;
+let startupReconciled = false;
+let networkTimer: ReturnType<typeof setInterval> | undefined;
 const activeMessages = new Map<string, ChatMessage>();
 const workingContext = new WorkingContext();
 const temporaryConversations = new Set<string>();
@@ -630,7 +636,15 @@ function registerIpc(): void {
     if (error) throw new Error('The logs directory could not be opened.');
   });
   handle('aria:diagnostic-export', (value) => exportDiagnosticReport(diagnosticFilterSchema.parse(value)));
-  handle('aria:mcp-settings', (input) => mcp.settings(input));
+  handle('aria:startup-health', () => startup?.snapshot());
+  handle('aria:startup-refresh', async () => { await startup?.refresh(); return startup?.snapshot(); });
+  handle('aria:startup-retry', async () => { await startup?.retryFailed(); return startup?.snapshot(); });
+  handle('aria:startup-refresh-mcp', async () => { await startup?.run('mcp'); return startup?.snapshot(); });
+  handle('aria:mcp-settings', async (input) => {
+    const result = await mcp.settings(input);
+    if (mcpSettingsCommand.parse(input).action !== 'snapshot') void startup?.run('mcp');
+    return result;
+  });
   handle('aria:connectors', (input) => connectors.command(connectorCommand.parse(input)));
   handle('aria:connector-activity', (id) => connectors.history(githubAccountId.parse(id)));
   handle('aria:proactive', async (input) => {
@@ -2134,7 +2148,7 @@ app
       identities: () => chat?.mcpIdentities() ?? [],
       approve,
       open: (url) => shell.openExternal(url),
-      diagnostic: (server, event, durationMs, request, protocol) => {
+      diagnostic: (server, event, durationMs, request, protocol, code, count) => {
         const execution = request && chat?.executionForTurn(request.requestId);
         diagnostics?.log('info', 'mcp', 'capability', `mcp.${event}`, {
           parentOperationId: server,
@@ -2144,7 +2158,7 @@ app
             correlationId: request.id,
           }),
           ...(execution && { executionId: execution.executionId, generation: execution.generation }),
-        }, { status: event, durationMs, phase: protocol });
+        }, { status: event, durationMs, phase: protocol, code, count });
       },
     });
     loopRecovery = new LoopRecovery(capabilities.runtimeStore, cipher, () => chat.executionIdentity(),
@@ -2178,6 +2192,7 @@ app
         if (mainWindow && !mainWindow.webContents.isDestroyed())
           mainWindow.webContents.send('aria:connectors-changed', connectors.snapshot());
         proactive?.connectorChanged();
+        if (startupReconciled) void startup?.run('github');
       },
       artifact: async (request, bytes, name, signal) => {
         signal.throwIfAborted();
@@ -2205,7 +2220,6 @@ app
         : event.startsWith('worker.') ? 'info' : 'debug', 'memory', 'worker', `memory.${event}`,
         {}, { capability: detail?.method, durationMs: detail?.durationMs }),
       () => resolvePersona(initial.data.preferences.persona).learnPreferences);
-    void memory.start().then(drainMemoryOutbox);
     const memoryDrainTimer = setInterval(() => void drainMemoryOutbox(), 4000);
     memoryDrainTimer.unref();
     app.once('will-quit', () => clearInterval(memoryDrainTimer));
@@ -2317,6 +2331,7 @@ app
       sleeping = false;
       updateDesktopAvailability();
       proactive?.resume();
+      void startup?.refresh();
     });
     chat = new ChatService(
       provider,
@@ -2364,6 +2379,7 @@ app
       (status) => {
         proactive?.wake();
         proactive?.changed();
+        if (status.state === 'ready' && startupReconciled && startup) { void startup.run('mcp'); void startup.run('tools'); }
         diagnostics?.log(status.state === 'failed' ? 'error' : 'info', 'desktop', 'service', 'service.state_changed', {}, { status: status.state });
         if (mainWindow && !mainWindow.webContents.isDestroyed())
           mainWindow.webContents.send('aria:chat-status-update', status);
@@ -2678,7 +2694,46 @@ app
     syncTray(Boolean(initial.data.preferences.minimizeToTray) || Boolean(proactive?.background()));
     createWindow(icon);
     updates.startAutomaticChecks();
-    void chat.start().then(() => executionRuntime.cleanHostedResources());
+    startup = new StartupCoordinator({
+      chat: async () => {
+        await chat.start();
+        const status = chat.getStatus();
+        if (status.state !== 'ready') return 'failed';
+        void executionRuntime.cleanHostedResources();
+        return status.configured ? 'ready' : 'needs_attention';
+      },
+      memory: async () => {
+        await memory.start();
+        const status = await memory.status();
+        if (status.state === 'ready') { void drainMemoryOutbox(); return 'ready'; }
+        return 'degraded';
+      },
+      tools: async () => { await toolSettings(); return 'ready'; },
+      github: async () => {
+        const snapshot = connectors.snapshot();
+        if (!snapshot.active) return 'disabled';
+        const checked = await connectors.command({ action: 'verify', id: snapshot.active });
+        if (checked.error) return 'degraded';
+        return checked.accounts.find((account) => account.id === checked.active)?.state === 'connected' ? 'ready' : 'needs_attention';
+      },
+      mcp: async () => {
+        await mcp.refreshAllAtStartup(true);
+        const view = await mcp.getInventoryStatus();
+        if (!view.automatic) return 'disabled';
+        const enabled = view.servers.filter((server) => server.enabled && server.policy !== 'deny');
+        const eligible = enabled.filter((server) => server.authorized);
+        if (enabled.some((server) => !server.authorized)) return 'needs_attention';
+        return eligible.some((server) => server.inventoryState !== 'ready') ? 'degraded' : 'ready';
+      },
+    }, (health) => diagnostics?.log('info', 'desktop', 'lifecycle', 'startup.component_state', {}, { status: health.state }));
+    void startup.start().finally(() => { startupReconciled = true; });
+    let online = net.isOnline();
+    networkTimer = setInterval(() => {
+      const current = net.isOnline();
+      if (current && !online) void startup?.refresh();
+      online = current;
+    }, 15_000);
+    networkTimer.unref();
     app.on('activate', () => {
       if (!mainWindow) showAria();
     });
@@ -2695,6 +2750,8 @@ app.on('window-all-closed', () => {
 });
 app.on('before-quit', (event) => {
   quitting = true;
+  startup?.close();
+  if (networkTimer) clearInterval(networkTimer);
   connectors?.cancelAuthorization();
   proactive?.suspend();
   appTray?.destroy();
