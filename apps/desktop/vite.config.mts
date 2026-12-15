@@ -57,6 +57,10 @@ export default defineConfig(({ command }) => {
           ]
         : []),
     ],
-    server: { host: '127.0.0.1', strictPort: true },
+    server: {
+      host: '127.0.0.1',
+      strictPort: true,
+      warmup: { clientFiles: ['./src/main.tsx', './src/components/chat/ChatView.tsx'] },
+    },
   };
 });
