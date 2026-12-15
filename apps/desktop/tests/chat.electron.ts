@@ -2083,20 +2083,28 @@ test('navigates settings, searches controls, and restores the category at a narr
 });
 
 test('clears chat history only after native confirmation and keeps it cleared after restart', async () => {
+  const clearHistoryTimeout = 15_000;
   await launch();
   await send('A conversation to clear');
   await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1);
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Privacy & Security', exact: true }).click();
+  const clearHistory = page.getByRole('button', { name: 'Clear chat history', exact: true });
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false }); });
-  await page.getByRole('button', { name: 'Clear chat history' }).click();
+  await clearHistory.click();
+  await expect(clearHistory).toBeEnabled({ timeout: clearHistoryTimeout });
   await expect(page.locator('.conversation-item')).toHaveCount(1);
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
-  await page.getByRole('button', { name: 'Clear chat history' }).click();
-  await expect(page.getByText('Chat history cleared.')).toBeVisible();
+  await clearHistory.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Chat history cleared.' })).toBeVisible({
+    timeout: clearHistoryTimeout,
+  });
   await expect(page.locator('.conversation-item')).toHaveCount(0);
   await app.close();
   await launch();
+  const { conversations, messages } = (await page.evaluate(() => window.aria!.load())).data.chat;
+  expect(conversations).toHaveLength(0);
+  expect(messages).toHaveLength(0);
   await expect(page.locator('.conversation-item')).toHaveCount(0);
 });
 
