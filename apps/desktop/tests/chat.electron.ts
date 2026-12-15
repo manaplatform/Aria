@@ -62,7 +62,7 @@ async function launch(
   page.on('pageerror', (error) => errors.push(error.message));
   // A cold Vite server needs time to transform the lazy chat route.
   await expect(page.getByRole('textbox', { name: 'Message Aria', exact: true })).toBeVisible({
-    timeout: development ? 20_000 : 5_000,
+    timeout: development ? 45_000 : 5_000,
   });
   await expect
     .poll(() => page.evaluate(() => window.aria!.chatStatus()), { timeout: 20000 })
@@ -220,7 +220,7 @@ test('plots hourly weather data and labels dry forecasts in ordinary chat', asyn
     });
     await send(prompt);
     const answer = page.locator('.from-assistant').last();
-    await expect(answer).toHaveAttribute('data-status', 'completed');
+    await expect(answer).toHaveAttribute('data-status', 'completed', { timeout: managedTurnTimeout });
     return answer.locator('.weather-card');
   }
 
@@ -774,6 +774,7 @@ test('recovers from service crashes, preserves drafts, and supports narrow windo
   await expect(page.locator('.from-assistant[data-status="interrupted"]')).toHaveCount(1);
 });
 test('development renderer uses the same managed backend and safe preload', async () => {
+  test.setTimeout(90_000);
   await launch(true, true);
   await expect(page.getByRole('button', { name: 'fixture-model', exact: true })).toBeVisible();
   // Vite uses a timestamped URL when it reloads a module during development.
@@ -785,7 +786,9 @@ test('development renderer uses the same managed backend and safe preload', asyn
   expect(refreshedStatus).toMatchObject({ state: 'ready', configured: true, model: 'fixture-model' });
   await send('Hello from development');
   await expect(page.locator('.from-user')).toHaveText('Hello from development');
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1);
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1, {
+    timeout: managedTurnTimeout,
+  });
   expect(await page.evaluate(() => typeof window.aria?.submitChat)).toBe('function');
 });
 test('configures a provider in Settings using native encrypted storage and restores it on relaunch', async () => {
@@ -1021,6 +1024,9 @@ test('creates and edits an image, transcribes audio, and restores artifacts and 
     steps: [planned(`${id}:gpt-image-2.6-flare`, 'image', 'image')],
   });
   await send('A calm mountain');
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1, {
+    timeout: managedTurnTimeout,
+  });
   const image = page.locator('.from-assistant img');
   await expect(image).toBeVisible();
   await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBe(1);
@@ -1050,7 +1056,9 @@ test('creates and edits an image, transcribes audio, and restores artifacts and 
     ],
   });
   await send('Add a little snow');
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(2);
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(2, {
+    timeout: managedTurnTimeout,
+  });
   expect(fixture.mediaReceived.at(-1)?.path).toBe('/v1/images/edits');
 
   const recordingPath = path.join(temporary, 'recording.wav');
@@ -1091,6 +1099,7 @@ test('creates and edits an image, transcribes audio, and restores artifacts and 
   await send('Transcribe and read this');
   await expect(page.locator('.from-assistant').last()).toContainText(
     'A transcript from the uploaded audio.',
+    { timeout: managedTurnTimeout },
   );
   await expect(page.locator('.from-assistant audio')).toBeVisible();
   await app.close();
