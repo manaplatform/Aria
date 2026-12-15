@@ -91,8 +91,10 @@ export class ConnectorRegistry {
   }
 
   snapshot(): ConnectorSnapshot {
-    const accounts = this.store?.accounts() ?? [];
-    const active = this.store?.active() ?? null;
+    // A new profile has no saved accounts, so status checks can leave its runtime store unopened.
+    const saved = this.runtime.exists() ? this.store : undefined;
+    const accounts = saved?.accounts() ?? [];
+    const active = saved?.active() ?? null;
     return { available: Boolean(this.store), active, accounts, error: this.lastError,
       attempt: this.attempt?.view ?? null };
   }

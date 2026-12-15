@@ -1840,6 +1840,8 @@ test('keeps direct chat lazy and explains an unavailable sandbox', async () => {
   await send('Hello from an ordinary chat');
   await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1);
   expect(fixture.received).toHaveLength(count + 1);
+  await expect.poll(() => page.evaluate(() => window.aria!.startupHealth()))
+    .toMatchObject({ components: { github: { state: 'disabled' } } });
   await expect(fs.access(path.join(temporary, 'runtime.sqlite'))).rejects.toMatchObject({
     code: 'ENOENT',
   });
