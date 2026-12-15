@@ -83,7 +83,7 @@ export const mcpHostResult = z.strictObject({
     id: uuid, name, description: z.string().max(500), status: z.string().max(80), protocol: z.string().max(30).optional(),
   })).max(16).optional(),
   definition: mcpDefinition.optional(),
-  issues: z.array(z.strictObject({ server: name, status: z.string().max(80) })).max(16).optional(),
+  issues: z.array(z.strictObject({ server: name, status: z.string().max(200) })).max(16).optional(),
   result: z.strictObject({
     server: name,
     serverId: uuid,

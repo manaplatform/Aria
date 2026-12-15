@@ -9,6 +9,8 @@ Aria uses the Model Context Protocol to access tools, resources, resource templa
 3. Test the connection, then open **Tools, resources and prompts** to review the inventory. Inspect argument and result schemas. Mark a tool **Reviewed read** only if you have confirmed from a trusted source that it leaves external state unchanged.
 4. Choose **Authorize primary model**. Review the tool policy and explicitly authorize a delegate if you want that model to use the server. Return to chat and ask for the task in your own words.
 
+The connection status reports the server handshake. Chat discovery also requires a grant for the active model. The server card shows when that grant is missing and reports inventory failures even when the handshake succeeded. An HTTP 403 indicates that the endpoint or its upstream gateway denied the request.
+
 A tool classified as **Requires approval** is available under **Ask before writes**. Review the exact arguments and destination before allowing it. A server's read-only annotation is a hint. The **Reviewed reads only** policy admits reviewed operations and the **Deny access** policy blocks all model calls. A Settings tool test uses the same policy and validation as a chat invocation.
 
 ## Configuration examples

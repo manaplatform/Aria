@@ -36,13 +36,17 @@ export function McpServerEditor({ server, credentials, busy, notice, submit, clo
     setError('');
     try {
       const local = config.transport === 'stdio';
+      if (!local && !config.endpoint?.trim()) {
+        setError('Enter a Server URL.');
+        return;
+      }
       const auth = local ? { type: 'none' } : mode === 'headers' ? { type: mode, headers: JSON.parse(headers) }
         : mode === 'bearer' || mode === 'api-key'
           ? { type: mode, credential: credential || (secret ? missing : ''), ...(mode === 'api-key' && { header }) }
           : { type: mode };
       const next = mcpServerInput.parse({
         name: config.name, description: config.description, transport: config.transport,
-        ...(local ? { command: config.command, args: JSON.parse(args), environment: JSON.parse(environment) } : { endpoint: config.endpoint }),
+        ...(local ? { command: config.command, args: JSON.parse(args), environment: JSON.parse(environment) } : { endpoint: config.endpoint?.trim() }),
         auth, policy: config.policy, timeoutMs: config.timeoutMs, concurrency: config.concurrency, publicResults: config.publicResults,
       });
       const grant = !local && secret && (mode === 'bearer' || mode === 'api-key')

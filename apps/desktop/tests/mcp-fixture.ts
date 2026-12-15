@@ -2,8 +2,8 @@ import { createServer, type ServerResponse } from 'node:http';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
-export async function createMcpFixture({ transport = 'http', token }: {
-  transport?: 'http' | 'sse' | 'modern'; token?: string;
+export async function createMcpFixture({ transport = 'http', token, deniedMethod, toolName = 'fixture_lookup' }: {
+  transport?: 'http' | 'sse' | 'modern'; token?: string; deniedMethod?: string; toolName?: string;
 } = {}) {
   const methods: string[] = [];
   const received: unknown[] = [];
@@ -12,14 +12,14 @@ export async function createMcpFixture({ transport = 'http', token }: {
   let readCount = 0;
   let sse: ServerResponse | undefined;
   const tools = () => [{
-    name: 'fixture_lookup', description: 'Look up fixture records', inputSchema: {
+    name: toolName, description: 'Look up fixture records', inputSchema: {
       type: 'object', properties: { query: { type: 'string', minLength: version + 1 } }, required: ['query'], additionalProperties: false,
     }, outputSchema: { type: 'object', required: ['value'], properties: { value: { type: 'string' } } },
     annotations: { readOnlyHint: true },
   }];
   const handler = createMcpHandler(() => {
     const server = new McpServer({ name: 'aria-mcp-fixture', version: '1' });
-    server.registerTool('fixture_lookup', { description: 'Look up fixture records', inputSchema: z.object({ query: z.string() }) },
+    server.registerTool(toolName, { description: 'Look up fixture records', inputSchema: z.object({ query: z.string() }) },
       async ({ query }) => {
         readCount++;
         return { content: [{ type: 'text', text: 'Modern fixture: ' + query }] };
@@ -47,6 +47,12 @@ export async function createMcpFixture({ transport = 'http', token }: {
     const rpc = JSON.parse(body.toString());
     methods.push(rpc.method);
     received.push(rpc.params);
+    if (rpc.method === deniedMethod) {
+      res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({
+        code: 'FIXTURE_BLOCKED', message: 'Private fixture denial details',
+      }));
+      return;
+    }
     if (transport === 'modern') {
       const request = new Request('http://' + req.headers.host + '/mcp', {
         method: 'POST', body, headers: req.headers as Record<string, string>,

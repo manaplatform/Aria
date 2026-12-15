@@ -66,6 +66,7 @@ export default function McpServersSettings() {
           {server.issue && <p role="status">{server.issue}</p>}
           <SettingsToggle label={`Enable ${server.name}`} checked={server.enabled} disabled={busy}
             onChange={(enabled) => void submit({ action: 'enable', id: server.id, enabled })} />
+          {server.enabled && server.policy !== 'deny' && !server.authorized && <p>Authorize the primary model to use this server in chat.</p>}
           <div className="aria-connector-actions">
             <Button size="sm" disabled={busy} onClick={() => setEditor(server)}>Edit</Button>
             <Button size="sm" disabled={busy || !server.enabled} onClick={() => void submit({ action: 'connect', id: server.id })}>

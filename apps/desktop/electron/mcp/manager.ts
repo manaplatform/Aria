@@ -97,10 +97,24 @@ async function executableIdentity(command: string, signal: AbortSignal) {
   return hash.digest('hex');
 }
 
-function message(error: unknown) {
+function httpStatus(error: unknown) {
+  if (!(error instanceof Error) || error.name !== 'SdkHttpError' || !('status' in error)) return;
+  const { status } = error;
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) return status;
+}
+
+function httpCode(error: unknown) {
+  const status = httpStatus(error);
+  return status === undefined ? undefined : `HTTP_${status}`;
+}
+
+function message(error: unknown, fallback = 'The MCP server is unavailable. Check its configuration and connection.') {
+  const status = httpStatus(error);
+  if (status === 403) return 'The MCP server denied access (HTTP 403). Contact its administrator.';
+  if (status === 429) return 'The MCP server is rate-limiting requests (HTTP 429). Try again later.';
+  if (status === 401 || unauthorized(error)) return 'Connect or replace the credential for this MCP server.';
   return error instanceof RuntimeError ? error.message
-    : unauthorized(error) ? 'Connect or replace the credential for this MCP server.'
-    : 'The MCP server is unavailable. Check its configuration and connection.';
+    : fallback;
 }
 
 function unauthorized(error: unknown) {
@@ -125,7 +139,7 @@ export class McpManager {
       identities?: () => (Actor & { primary: boolean; label: string })[];
       approve: Dispatch['approve'];
       open: (url: string) => Promise<void>;
-      diagnostic?: (server: string, event: string, durationMs?: number, scope?: DiagnosticScope, protocol?: string) => void;
+      diagnostic?: (server: string, event: string, durationMs?: number, scope?: DiagnosticScope, protocol?: string, code?: string) => void;
     },
   ) {}
 
@@ -145,7 +159,7 @@ export class McpManager {
       if (id === request || id.startsWith(request + '/')) this.scopes.delete(id);
   }
 
-  private record(server: SavedMcpServer, state: State, event: string, started?: number, request?: Request) {
+  private record(server: SavedMcpServer, state: State, event: string, started?: number, request?: Request, code?: string) {
     const durationMs = started === undefined ? undefined : Date.now() - started;
     state.activity.unshift({ at: Date.now(), event, durationMs });
     state.activity.length = Math.min(30, state.activity.length);
@@ -154,7 +168,7 @@ export class McpManager {
       step: request.command.action === 'invoke' ? request.command.step : undefined,
     };
     this.host.diagnostic?.(server.id, event, durationMs, scope,
-      state.protocol && /^20\d\d-\d\d-\d\d$/.test(state.protocol) ? state.protocol : undefined);
+      state.protocol && /^20\d\d-\d\d-\d\d$/.test(state.protocol) ? state.protocol : undefined, code);
   }
 
   private state(server: SavedMcpServer) {
@@ -211,8 +225,10 @@ export class McpManager {
       signal.throwIfAborted();
       return { executable };
     }
-    if (!config.endpoint || config.command || config.args.length || config.environment.length)
-      throw new RuntimeError('INVALID_ARGUMENT', 'Choose the MCP endpoint and remove local process settings.');
+    if (!config.endpoint?.trim())
+      throw new RuntimeError('INVALID_ARGUMENT', 'Enter a Server URL for this MCP transport.');
+    if (config.command || config.args.length || config.environment.length)
+      throw new RuntimeError('INVALID_ARGUMENT', 'Remove the executable, arguments, and environment from this HTTP MCP configuration.');
     if (config.auth.type === 'api-key') header(config.auth.header);
     if (config.auth.type === 'headers') {
       if (new Set(config.auth.headers.map(({ name }) => name.toLowerCase())).size !== config.auth.headers.length)
@@ -282,7 +298,7 @@ export class McpManager {
         return value;
       };
       const makeClient = () => {
-        const client = new Client({ name: 'Aria', version: this.host.version ?? '0.5.0' }, {
+        const client = new Client({ name: 'Aria', version: this.host.version ?? '0.5.1' }, {
           capabilities: {}, logger: {},
           versionNegotiation: config.transport === 'sse' ? { mode: 'legacy' }
             : { mode: 'auto', probe: { timeoutMs: Math.min(1500, config.timeoutMs) } },
@@ -290,7 +306,7 @@ export class McpManager {
         client.setNotificationHandler('notifications/tools/list_changed', () => this.invalidate(state));
         client.setNotificationHandler('notifications/resources/list_changed', () => this.invalidate(state));
         client.setNotificationHandler('notifications/prompts/list_changed', () => this.invalidate(state));
-        client.onerror = () => this.record(server, state, 'connection.error');
+        client.onerror = (error) => this.record(server, state, 'connection.error', undefined, undefined, httpCode(error));
         client.onclose = () => {
           if (state.client !== client) return;
           state.client = undefined;
@@ -401,12 +417,13 @@ export class McpManager {
         return client;
       } catch (error) {
         await client.close().catch(() => undefined);
-        state.status = error instanceof UnauthorizedError || config.auth.type === 'oauth' && error instanceof RuntimeError && error.code === 'PERMISSION_DENIED'
+        state.status = error instanceof UnauthorizedError || httpStatus(error) === 401 ||
+          config.auth.type === 'oauth' && error instanceof RuntimeError && error.code === 'PERMISSION_DENIED'
           ? 'auth-required' : 'offline';
         state.issue = message(error);
         state.retryAt = Date.now() + Math.min(30_000, 1000 * 2 ** Math.min(5, state.failures++));
         if (state.status === 'auth-required') this.record(server, state, 'authentication.required');
-        this.record(server, state, 'connection.failed', started);
+        this.record(server, state, 'connection.failed', started, undefined, httpCode(error));
         throw new RuntimeError('CAPABILITY_UNAVAILABLE', state.issue);
       }
     };
@@ -433,10 +450,19 @@ export class McpManager {
     state.refresh = this.connect(server, state, interactive, secrets).then(async (client) => {
       const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(server.config.timeoutMs)]);
       const { inventory } = await import('./inventory');
-      const { entries, skipped } = await inventory(client, server, signal);
+      const { entries, skipped, failures, unavailable } = await inventory(client, server, signal);
       signal.throwIfAborted();
       if (generation !== state.inventoryGeneration)
         throw new RuntimeError('CAPABILITY_UNAVAILABLE', 'MCP inventory changed during discovery. Refresh again.');
+      for (const { kind, error } of failures)
+        this.record(server, state, `inventory.${kind}_failed`, undefined, undefined, httpCode(error));
+      const failure = failures.find(({ kind }) => kind === 'tool') ?? failures[0];
+      const issue = failure && message(failure.error, 'MCP inventory could not be loaded. Refresh it in MCP Servers.');
+      state.issue = issue;
+      if (unavailable && issue) {
+        this.record(server, state, 'inventory.failed', started);
+        throw new RuntimeError('CAPABILITY_UNAVAILABLE', issue);
+      }
       const previous = state.entries;
       state.entries = new Map([...entries].filter(([, entry]) => {
         const wire = JSON.stringify(entry.definition);
@@ -534,7 +560,7 @@ export class McpManager {
           input.credential && target.id === credentialId ? input.credential.secret : await this.store.credential(target.id));
         try {
           await this.refresh(server, state, false, draft);
-          return this.snapshot('Connected to the test server.');
+          return this.snapshot(state.issue ?? 'Connected to the test server.');
         } catch (error) { return this.snapshot(message(error)); }
         finally { await this.closeState(state); this.sessions.delete(server.id); }
       }
@@ -672,9 +698,10 @@ export class McpManager {
 
   async dispatch(request: Request, signal: AbortSignal, host: Dispatch, progress: Progress): Promise<McpHostResult> {
     if (!this.store.automatic() || !host.live())
-      throw new RuntimeError('PERMISSION_DENIED', 'MCP discovery is unavailable for this execution.');
+      throw new RuntimeError('PERMISSION_DENIED', 'MCP discovery is disabled or this execution is no longer active.');
     const command = request.command;
-    const servers = this.store.servers().filter((server) =>
+    const configured = this.store.servers();
+    const servers = configured.filter((server) =>
       server.enabled && server.config.policy !== 'deny' && server.models.includes(host.key) &&
       (!request.voiceSessionId || server.config.publicResults) &&
       (!host.privateDelegate || server.config.publicResults ||
@@ -692,6 +719,9 @@ export class McpManager {
       this.scopes.set(scopeId, known);
       const cards: McpHostResult['cards'] = [];
       const issues: McpHostResult['issues'] = [];
+      if (!request.delegate && !request.voiceSessionId && !host.background && !host.privateInput && !host.privateServer &&
+          configured.some((server) => server.enabled && server.config.policy !== 'deny' && !server.models.includes(host.key)))
+        issues.push({ server: 'MCP', status: 'Authorize the primary model in Settings → Capabilities → MCP Servers.' });
       await Promise.all(servers.map(async (server) => {
         const state = this.state(server);
         try {
@@ -703,8 +733,12 @@ export class McpManager {
             if (jobAllows(server, entry.definition) && definition.policy !== 'deny' &&
                 (definition.effect === 'read' || server.config.policy === 'ask')) cards.push(mcpCard.strip().parse(definition));
           }
-        } catch { issues.push({ server: server.config.name, status: state.status }); }
+          if (state.issue) issues.push({ server: server.config.name, status: state.issue });
+        } catch {
+          issues.push({ server: server.config.name, status: state.issue ?? 'MCP inventory is unavailable. Check MCP Servers in Settings.' });
+        }
       }));
+      signal.throwIfAborted();
       const searched = command.ids?.length ? cards.filter(({ id }) => command.ids?.includes(id)) : cards;
       const words = command.query?.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
       const score = (card: typeof cards[number]) => {

@@ -41,7 +41,7 @@ describe('desktop MCP runtime', () => {
       primary: () => actor,
       approve: async (title) => { approvals.push(title); return approved; },
       open: async () => { throw new Error('Unexpected interactive sign-in'); },
-      diagnostic: (server, event, durationMs, request, protocol) => diagnostics.push({ server, event, durationMs, request, protocol }),
+      diagnostic: (server, event, durationMs, request, protocol, code) => diagnostics.push({ server, event, durationMs, request, protocol, code }),
     });
     scope = { type: 'mcp', id: randomUUID(), requestId: randomUUID(), conversationId: randomUUID(),
       assistantMessageId: randomUUID(), revision: 'test', actor };
@@ -122,13 +122,63 @@ describe('desktop MCP runtime', () => {
     expect((await dispatch({ action: 'catalog', offset: 0 })).cards?.every(({ server }) => server === second.id)).toBe(true);
   });
 
-  it('negotiates the modern stateless protocol', async () => {
-    const server = await add(await createMcpFixture({ transport: 'modern' }), 'http');
+  it('discovers and invokes blogs_list over the modern stateless protocol with bearer auth', async () => {
+    const server = await add(await createMcpFixture({ transport: 'modern', token, toolName: 'blogs_list' }), 'http', true);
     expect(server.protocol).toBe('2026-07-28');
-    const definition = server.definitions.find(({ kind }) => kind === 'tool')!;
-    await dispatch({ action: 'catalog', offset: 0 });
+    const definition = server.definitions.find(({ name }) => name === 'blogs_list')!;
+    expect(definition).toBeDefined();
+    const catalog = await dispatch({ action: 'catalog', query: 'blogs_list', offset: 0 });
+    expect(catalog.cards?.[0]).toMatchObject({ id: definition.id, name: 'blogs_list' });
     await review(server.id, definition);
     expect((await invoke(definition, { query: 'modern' })).result?.text).toBe('Modern fixture: modern');
+  });
+
+  it('explains a missing primary grant without querying the server or exposing its definitions', async () => {
+    const fixture = await createMcpFixture({ transport: 'modern' });
+    fixtures.push(fixture);
+    const saved = await manager.settings({ action: 'save',
+      config: { name: 'Fixture', endpoint: fixture.url, transport: 'http', policy: 'ask' } });
+    const server = saved.servers[0]!;
+    const tool = server.definitions[0]!;
+    const methods = [...fixture.methods];
+    expect(tool.kind).toBe('tool');
+    expect(await dispatch({ action: 'catalog', offset: 0 })).toMatchObject({
+      cards: [], servers: [], issues: [{ server: 'MCP', status: expect.stringContaining('Authorize the primary model') }],
+    });
+    await expect(invoke(tool, { query: 'blocked' })).rejects.toMatchObject({ code: 'INVALID_REFERENCE' });
+    expect(fixture.methods).toEqual(methods);
+    await manager.settings({ action: 'authorize-primary', id: server.id });
+    expect(await dispatch({ action: 'catalog', offset: 0 })).toMatchObject({
+      cards: [expect.objectContaining({ id: tool.id })], issues: [],
+    });
+  });
+
+  it('reports a denied discovery probe as HTTP 403 without surfacing the response body', async () => {
+    const fixture = await createMcpFixture({ transport: 'modern', deniedMethod: 'server/discover' });
+    fixtures.push(fixture);
+    const saved = await manager.settings({ action: 'save',
+      config: { name: 'Fixture', endpoint: fixture.url, transport: 'http', policy: 'ask' } });
+    expect(saved).toMatchObject({ message: expect.stringContaining('HTTP 403'), servers: [
+      { status: 'offline', issue: expect.stringContaining('HTTP 403'), definitions: [] },
+    ] });
+    expect(JSON.stringify(saved)).not.toContain('Private fixture denial details');
+  });
+
+  it('reports a denied tool list even when the connection and other inventory requests succeed', async () => {
+    const fixture = await createMcpFixture({ deniedMethod: 'tools/list' });
+    fixtures.push(fixture);
+    const saved = await manager.settings({ action: 'save',
+      config: { name: 'Fixture', endpoint: fixture.url, transport: 'http', policy: 'ask' } });
+    const server = saved.servers[0]!;
+    expect(server.status).toBe('connected');
+    expect(server.issue).toContain('HTTP 403');
+    expect(server.definitions.some(({ kind }) => kind === 'resource')).toBe(true);
+    await manager.settings({ action: 'authorize-primary', id: server.id });
+    expect(await dispatch({ action: 'catalog', offset: 0 })).toMatchObject({
+      issues: [{ server: 'Fixture', status: expect.stringContaining('HTTP 403') }],
+    });
+    expect(diagnostics).toContainEqual(expect.objectContaining({ event: 'inventory.tool_failed', code: 'HTTP_403' }));
+    expect(JSON.stringify(diagnostics)).not.toContain('Private fixture denial details');
   });
 
   it('preserves uncertain writes and prevents replay after a timed-out response', async () => {

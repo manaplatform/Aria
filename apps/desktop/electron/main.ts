@@ -2134,7 +2134,7 @@ app
       identities: () => chat?.mcpIdentities() ?? [],
       approve,
       open: (url) => shell.openExternal(url),
-      diagnostic: (server, event, durationMs, request, protocol) => {
+      diagnostic: (server, event, durationMs, request, protocol, code) => {
         const execution = request && chat?.executionForTurn(request.requestId);
         diagnostics?.log('info', 'mcp', 'capability', `mcp.${event}`, {
           parentOperationId: server,
@@ -2144,7 +2144,7 @@ app
             correlationId: request.id,
           }),
           ...(execution && { executionId: execution.executionId, generation: execution.generation }),
-        }, { status: event, durationMs, phase: protocol });
+        }, { status: event, durationMs, phase: protocol, code });
       },
     });
     loopRecovery = new LoopRecovery(capabilities.runtimeStore, cipher, () => chat.executionIdentity(),

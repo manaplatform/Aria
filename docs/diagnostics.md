@@ -6,6 +6,8 @@ The shared event contract supports request, conversation, execution, generation,
 
 Conductor web and browser events include the operation phase and structured failure code when available. A browser failure can be traced to its preceding phases using the operation ID.
 
+MCP connection and inventory failure events record the HTTP status code when available. Inventory events identify the failed list type so a successful handshake can be distinguished from incomplete tool discovery.
+
 Only fixed structural metadata is accepted. Exception messages and paths are not persisted: error frames retain line and column only, and cause chains retain approved error codes. No raw prompts, model responses, tool arguments, shell output, file content, screenshots, credentials, or hidden reasoning are recorded. Exports pseudonymize context identifiers. Users must still review any diagnostic bundle before sharing it.
 
 Settings control filtering and retention. Debug and trace are off by default. The legacy `info`, `warn` or `error` preference initializes the diagnostic level when no diagnostic configuration exists. Queue overflow and persistence errors are reported in Settings; logging failures do not abort the work being observed.

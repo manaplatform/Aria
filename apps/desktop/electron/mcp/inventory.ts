@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { mcpDefinition, type McpDefinition } from '@aria/shared';
 import { type Client, UriTemplate } from '@modelcontextprotocol/client';
 import type { ValidateFunction } from 'ajv';
-import { digest, RuntimeError } from '../runtime/store';
+import { digest } from '../runtime/store';
 import { compileMcpSchema, inspectMcpSchema } from './schema';
 import type { SavedMcpServer } from './store';
 
@@ -65,9 +65,9 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
   const capabilities = client.getServerCapabilities();
   const serverInfo = client.getServerVersion();
   const identity = JSON.stringify([client.getNegotiatedProtocolVersion(), serverInfo?.name, serverInfo?.version]);
-  const settings = { signal, timeout: server.config.timeoutMs, cache: 'reload' as const };
-  const groups: Promise<RemoteEntry[]>[] = [];
-  if (capabilities?.tools) groups.push(pages(async (cursor) => {
+  const settings = { signal, timeout: server.config.timeoutMs, cacheMode: 'refresh' as const };
+  const groups = new Map<McpDefinition['kind'], Promise<RemoteEntry[]>>();
+  if (capabilities?.tools) groups.set('tool', pages(async (cursor) => {
     const list = await client.listTools({ cursor }, settings);
     return { items: list.tools.map((tool) => ({
       kind: 'tool', name: tool.name, label: tool.title, description: tool.description,
@@ -76,13 +76,13 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
     })), nextCursor: list.nextCursor };
   }));
   if (capabilities?.resources) {
-    groups.push(pages(async (cursor) => {
+    groups.set('resource', pages(async (cursor) => {
       const list = await client.listResources({ cursor }, settings);
       return { items: list.resources.map((resource) => ({
         kind: 'resource', name: resource.uri, label: resource.name, description: resource.description,
       })), nextCursor: list.nextCursor };
     }));
-    groups.push(pages(async (cursor) => {
+    groups.set('template', pages(async (cursor) => {
       const list = await client.listResourceTemplates({ cursor }, settings);
       return { items: list.resourceTemplates.map((resource) => {
         const variables = new UriTemplate(resource.uriTemplate).variableNames;
@@ -96,7 +96,7 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
       }), nextCursor: list.nextCursor };
     }));
   }
-  if (capabilities?.prompts) groups.push(pages(async (cursor) => {
+  if (capabilities?.prompts) groups.set('prompt', pages(async (cursor) => {
     const list = await client.listPrompts({ cursor }, settings);
     return { items: list.prompts.map((prompt) => ({
       kind: 'prompt', name: prompt.name, label: prompt.title, description: prompt.description,
@@ -109,13 +109,15 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
       },
     })), nextCursor: list.nextCursor };
   }));
-  const results = await Promise.allSettled(groups);
+  const kinds = [...groups.keys()];
+  const results = await Promise.allSettled(groups.values());
   signal.throwIfAborted();
-  if (results.length && results.every((result) => result.status === 'rejected'))
-    throw new RuntimeError('CAPABILITY_UNAVAILABLE', 'The MCP server inventory is unavailable.');
+  const failures = results.flatMap((result, index) => result.status === 'rejected'
+    ? [{ kind: kinds[index]!, error: result.reason as unknown }]
+    : []);
   const entries = new Map<string, Entry>();
   const ambiguous = new Set<string>();
-  let skipped = results.filter((result) => result.status === 'rejected').length;
+  let skipped = failures.length;
   for (const result of results) if (result.status === 'fulfilled') for (const item of result.value) {
     if (entries.size >= 128) break;
     try {
@@ -129,5 +131,5 @@ export async function inventory(client: Client, server: SavedMcpServer, signal: 
       } else entries.set(id, value);
     } catch { skipped++; }
   }
-  return { entries, skipped };
+  return { entries, skipped, failures, unavailable: failures.length > 0 && failures.length === results.length };
 }
