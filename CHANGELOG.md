@@ -1,10 +1,14 @@
 # Changelog
 
-## 0.5.2
+## Unreleased
+
+### 0.5.1
 
 - Discover larger and paginated MCP inventories without silently losing tools, and report incomplete inventories and server access failures.
 - Recover transient inventory failures and expired sessions safely while preserving Conductor authorization, schema review, and uncertain-write protections.
 - Show MCP inventory readiness and refresh information in Settings and retain tool metadata and privacy-safe diagnostics.
+- Discover and execute authorized MCP tools, resources, and prompts through Conductor's shared registry and execution lifecycle.
+- Revalidate model grants, operation permissions, and definitions at dispatch, and fence uncertain consequential effects for review.
 
 ## 0.5.0
 
