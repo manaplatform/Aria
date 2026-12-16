@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   githubAccount, githubPublicReadmeOperation, githubPublicSearchOperation, type CapabilityHostRequest,
@@ -344,44 +345,58 @@ describe('Aria Connect GitHub boundaries', () => {
     expect((await store.tokens(registered.id))?.accessToken).toBe(credential);
   });
 
-  it('binds cancel, clipboard, and browser commands to the initiating attempt', async () => {
+  it('binds cancel, clipboard, and browser commands to the initiating attempt', async ({ onTestFinished }) => {
     const { registry, store, host, fetcher } = await fixture();
-    let requested = 0;
     const originalRequest = fetcher.getMockImplementation()!;
-    let complete: ((value: Response) => void) | undefined;
-    fetcher.mockImplementation(async (url, options) => {
-      if (String(url).endsWith('/login/device/code')) requested++;
+    let finishOldTokenRequest!: (value: Response) => void;
+    const oldTokenResponse = new Promise<Response>((resolve) => { finishOldTokenRequest = resolve; });
+    onTestFinished(() => {
+      registry.cancelAuthorization();
+      finishOldTokenRequest(Response.json({ error: 'access_denied' }));
+    });
+    const pollToken = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(oldTokenResponse)
+      .mockImplementation(async () => Response.json({ error: 'authorization_pending' }));
+    fetcher.mockImplementation((url, options) => {
       if (String(url).endsWith('/login/oauth/access_token'))
-        return new Promise<Response>((resolve) => { complete = resolve; });
+        return pollToken(url, options);
       return originalRequest(url, options);
     });
+    const waiting = { phase: 'waiting', verification: { userCode: 'ABCD-EFGH' } };
     await registry.command({ action: 'connect' });
-    await vi.waitFor(() => expect(registry.snapshot().attempt).toMatchObject({ phase: 'waiting', verification: { userCode: 'ABCD-EFGH' } }));
-    const old = registry.snapshot().attempt!.id;
-    await vi.waitFor(() => expect(complete).toBeDefined(), { timeout: 3000 });
+    await vi.waitFor(() => expect(pollToken).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    const oldSignal = pollToken.mock.calls[0][1]?.signal;
+    expect(oldSignal?.aborted).toBe(false);
+    const old = registry.snapshot().attempt!;
+    expect(old).toMatchObject(waiting);
+    host.open.mockClear();
     await registry.command({ action: 'connect' });
-    await vi.waitFor(() => expect(registry.snapshot().attempt).toMatchObject({ phase: 'waiting', verification: { userCode: 'ABCD-EFGH' } }));
-    const live = registry.snapshot().attempt!.id;
-    expect(live).not.toBe(old);
+    expect(oldSignal?.aborted).toBe(true);
+    await vi.waitFor(() => expect(host.open).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    const live = registry.snapshot().attempt!;
+    expect(live).toMatchObject(waiting);
+    expect(live.id).not.toBe(old.id);
     host.open.mockClear();
     host.copy.mockClear();
-    await registry.command({ action: 'copy_code', attemptId: old });
-    await registry.command({ action: 'open_device', attemptId: old });
-    await registry.command({ action: 'cancel', attemptId: old });
-    expect(registry.snapshot().attempt?.id).toBe(live);
+    await registry.command({ action: 'copy_code', attemptId: old.id });
+    await registry.command({ action: 'open_device', attemptId: old.id });
+    await registry.command({ action: 'cancel', attemptId: old.id });
+    expect(registry.snapshot().attempt?.id).toBe(live.id);
     expect(host.open).not.toHaveBeenCalled();
     expect(host.copy).not.toHaveBeenCalled();
-    await registry.command({ action: 'copy_code', attemptId: live });
+    await registry.command({ action: 'copy_code', attemptId: live.id });
     expect(host.copy).toHaveBeenCalledExactlyOnceWith('ABCD-EFGH');
-    await registry.command({ action: 'cancel', attemptId: live });
-    complete!(Response.json({ access_token: 'ghu_fixture_late_token', refresh_token: 'ghr_fixture_late_token',
+    await registry.command({ action: 'cancel', attemptId: live.id });
+    finishOldTokenRequest(Response.json({ access_token: 'ghu_fixture_late_token', refresh_token: 'ghr_fixture_late_token',
       expires_in: 28_800, refresh_token_expires_in: 15_897_600, token_type: 'bearer' }));
+    // Let the pending authorization handle the late response before checking for side effects.
+    await setImmediate();
     expect(registry.snapshot().attempt).toBeNull();
     expect(registry.snapshot().accounts).toEqual([registered]);
     expect((await store.tokens(registered.id))?.accessToken).toBe(credential);
-    expect(requested).toBe(2);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/login/device/code'))).toHaveLength(2);
     expect(fetcher.mock.calls.some(([url]) => String(url) === 'https://api.github.com/user')).toBe(false);
-  });
+  }, 15_000);
 
   it('disconnects locally and opens GitHub settings for grant revocation', async () => {
     const { registry, fetcher, host, store } = await fixture();
