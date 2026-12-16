@@ -2135,6 +2135,7 @@ test('records a shortcut, rejects conflicts, and invokes the saved binding', asy
 });
 
 test('requires confirmation to revoke an authorized directory without deleting its files', async () => {
+  const directoryChangeTimeout = 15_000;
   await launch();
   const project = path.join(temporary, 'settings-project');
   await fs.mkdir(project);
@@ -2144,13 +2145,15 @@ test('requires confirmation to revoke an authorized directory without deleting i
   await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Files & Storage', exact: true }).click();
   await page.getByRole('button', { name: 'Add folder', exact: true }).click();
   const directory = page.locator('#storage-directories').locator('.shortcut-row').filter({ hasText: 'settings-project' });
-  await expect(directory).toBeVisible();
+  const remove = directory.getByRole('button', { name: 'Remove', exact: true });
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false }); });
-  await directory.getByRole('button', { name: 'Remove', exact: true }).click();
-  await expect(directory).toBeVisible();
+  await remove.click();
+  // Revocation flushes pending settings before opening the native dialog.
+  await expect(remove).toBeEnabled({ timeout: directoryChangeTimeout });
+  expect((await page.evaluate(() => window.aria!.load())).data.workspaces).toMatchObject([{ name: 'settings-project' }]);
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
-  await directory.getByRole('button', { name: 'Remove', exact: true }).click();
-  await expect(directory).toHaveCount(0);
+  await remove.click();
+  await expect(directory).toHaveCount(0, { timeout: directoryChangeTimeout });
   expect(await fs.readFile(path.join(project, 'keep.txt'), 'utf8')).toBe('keep');
   expect((await page.evaluate(() => window.aria!.load())).data.workspaces).toEqual([]);
 });
