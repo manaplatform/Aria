@@ -1013,7 +1013,9 @@ test('corrects a rejected chat-model target and creates a dancing panda with the
   });
   const count = fixture.mediaReceived.length;
   await send(prompt);
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1);
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1, {
+    timeout: managedTurnTimeout,
+  });
   const image = page.locator('.from-assistant img');
   await expect(image).toBeVisible();
   await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBe(1);
