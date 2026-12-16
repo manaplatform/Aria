@@ -12,6 +12,7 @@ import type { ExecutionStep } from '@aria/shared';
 const root = path.resolve(__dirname, '..');
 const screenshots = path.join(root, '.artifacts/screenshots');
 const managedTurnTimeout = 15_000;
+const checkpointTurnTimeout = 40_000;
 let fixture: Awaited<ReturnType<typeof createProviderFixture>>;
 let app: ElectronApplication;
 let page: Page;
@@ -85,8 +86,11 @@ async function send(content: string) {
 async function savedExecutionState() {
   return app.evaluate(({ app: desktop }) => {
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite')!;
+    const { existsSync } = process.getBuiltinModule('node:fs')!;
     const path = process.getBuiltinModule('node:path')!;
-    const db = new DatabaseSync(path.join(desktop.getPath('userData'), 'runtime.sqlite'), { readOnly: true });
+    const database = path.join(desktop.getPath('userData'), 'runtime.sqlite');
+    if (!existsSync(database)) return;
+    const db = new DatabaseSync(database, { readOnly: true });
     try { return db.prepare('SELECT state FROM loop_checkpoints').get()?.state; }
     finally { db.close(); }
   });
@@ -137,12 +141,12 @@ test('uses a cached native weather forecast in ordinary chat without browser act
         next_1_hours: { summary: { symbol_code: 'clearsky_day' }, details: { precipitation_amount: 0 } } } }] } },
   } }));
   await launch();
-  // Reproduce a checkpoint taking longer than the original bridge deadline.
+  // Reproduce a checkpoint taking longer than the previous 15-second bridge deadline.
   await app.evaluate(({ safeStorage }) => {
     const encrypt = safeStorage.encryptStringAsync;
     safeStorage.encryptStringAsync = async (value) => {
       safeStorage.encryptStringAsync = encrypt;
-      await new Promise<void>((resolve) => setTimeout(resolve, 5500));
+      await new Promise<void>((resolve) => setTimeout(resolve, 16_000));
       return encrypt.call(safeStorage, value);
     };
   });
@@ -162,7 +166,7 @@ test('uses a cached native weather forecast in ordinary chat without browser act
   });
   await send(prompt);
   const answer = page.locator('.from-assistant').last();
-  await expect(answer).toHaveAttribute('data-status', 'completed', { timeout: managedTurnTimeout });
+  await expect(answer).toHaveAttribute('data-status', 'completed', { timeout: checkpointTurnTimeout });
   await expect(answer).toContainText('Estimated temperature: 10°C');
   await expect(answer.locator('.weather-card')).toContainText('MET Norway');
   expect(await savedExecutionState()).toBe('completed');
@@ -444,7 +448,7 @@ test('keeps the approved display through restart and revokes it from Settings', 
 test('streams through the managed NestJS API, renders Markdown, manages conversations, and stops background replies', async () => {
   await launch();
   await send('Help me think');
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1);
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1, { timeout: managedTurnTimeout });
   await expect(page.getByRole('table')).toBeVisible();
   await page.getByRole('button', { name: 'Copy code', exact: true }).click();
   expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toContain(
@@ -467,7 +471,7 @@ test('streams through the managed NestJS API, renders Markdown, manages conversa
   await page.getByRole('button', { name: 'New chat', exact: true }).click();
   const cancellations = fixture.cancelled;
   await send('[slow] another question');
-  await expect(page.locator('.from-assistant .markdown')).toContainText('Hello');
+  await expect(page.locator('.from-assistant .markdown')).toContainText('Hello', { timeout: managedTurnTimeout });
   await page.getByRole('button', { name: 'A thoughtful conversation', exact: true }).click();
   await expect(page.locator('.from-user')).toContainText('Help me think');
   await page.getByRole('button', { name: '[slow] another question', exact: true }).click();
@@ -476,7 +480,7 @@ test('streams through the managed NestJS API, renders Markdown, manages conversa
   await expect.poll(() => fixture.cancelled).toBeGreaterThan(cancellations);
   fixture.releaseSlow();
   await page.getByRole('button', { name: 'Send again', exact: true }).click();
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1);
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1, { timeout: managedTurnTimeout });
   await expect(page.locator('.from-user')).toHaveCount(1);
   await page
     .getByRole('searchbox', { name: 'Search conversations', exact: true })
@@ -509,14 +513,16 @@ test('pauses a reply at its boundary and continues with the steered objective', 
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   fixture.releaseSlow();
-  await expect(page.getByRole('status').filter({ hasText: /^Paused$/ })).toBeVisible();
+  const paused = page.getByRole('status').filter({ hasText: /^Paused$/ });
+  await expect(paused).toBeVisible({ timeout: checkpointTurnTimeout });
+  await expect.poll(savedExecutionState, { timeout: checkpointTurnTimeout }).toBe('paused');
   await page.reload();
-  await expect(page.getByRole('status').filter({ hasText: /^Paused$/ })).toBeVisible();
+  await expect(paused).toBeVisible({ timeout: managedTurnTimeout });
   await page.getByRole('button', { name: 'Steer', exact: true }).click();
   await page.getByLabel('Update instructions for this execution').fill('Choose a rainy-day activity.');
   await page.getByRole('button', { name: 'Send instructions' }).click();
   await page.getByRole('button', { name: 'Resume', exact: true }).click();
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toContainText('Spend the afternoon at the library.');
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toContainText('Spend the afternoon at the library.', { timeout: checkpointTurnTimeout });
   await expect(page.locator('.from-assistant')).not.toContainText('Initial draft');
   await expect(page.locator('.from-user')).toHaveCount(1);
 });
@@ -524,17 +530,19 @@ test('pauses a reply at its boundary and continues with the steered objective', 
 test('resumes a saved clarification after restarting the desktop', async () => {
   await launch();
   const prompt = 'Find an option near my preferred station.';
-  fixture.queueTool(prompt, 'aria_request_input', { question: 'Which station should I use?' });
+  const question = 'Which station should I use?';
+  fixture.queueTool(prompt, 'aria_request_input', { question });
   fixture.finalReply('Central Station', 'I will use Central Station.');
   await send(prompt);
-  await expect(page.getByLabel('Which station should I use?')).toBeVisible();
-  await expect.poll(savedExecutionState).toBe('waiting_for_user');
+  await expect(page.getByLabel(question)).toBeVisible({ timeout: checkpointTurnTimeout });
+  await expect.poll(savedExecutionState, { timeout: checkpointTurnTimeout }).toBe('waiting_for_user');
   await app.close();
   await launch();
   await page.getByRole('button', { name: 'Resume execution', exact: true }).click();
-  await page.getByLabel('Which station should I use?').fill('Central Station');
+  await expect(page.getByLabel(question)).toBeVisible({ timeout: managedTurnTimeout });
+  await page.getByLabel(question).fill('Central Station');
   await page.getByRole('button', { name: 'Send answer', exact: true }).click();
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toContainText('I will use Central Station.');
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toContainText('I will use Central Station.', { timeout: checkpointTurnTimeout });
   await expect(page.locator('.from-user')).toHaveCount(1);
 });
 
@@ -543,18 +551,20 @@ test('recovers a clarification after the managed API process exits', async () =>
   const prompt = 'Find a museum to visit this weekend.';
   fixture.queueTool(prompt, 'aria_request_input', { question: 'Which neighborhood?' });
   fixture.finalReply('Old town', 'I will use the old town.');
+  const question = page.getByLabel('Which neighborhood?');
   await send(prompt);
-  await expect(page.getByLabel('Which neighborhood?')).toBeVisible();
-  await expect.poll(savedExecutionState).toBe('waiting_for_user');
+  await expect(question).toBeVisible({ timeout: checkpointTurnTimeout });
+  await expect.poll(savedExecutionState, { timeout: checkpointTurnTimeout }).toBe('waiting_for_user');
   await app.evaluate(({ app: desktop }) => {
     const child = desktop.getAppMetrics().find((metric) => metric.name === 'Aria Chat API');
     if (!child) throw new Error('Chat utility process not found.');
     process.kill(child.pid, 'SIGKILL');
   });
   await page.getByRole('button', { name: 'Resume execution', exact: true }).click();
-  await page.getByLabel('Which neighborhood?').fill('Old town');
+  await expect(question).toBeVisible({ timeout: managedTurnTimeout });
+  await question.fill('Old town');
   await page.getByRole('button', { name: 'Send answer' }).click();
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toContainText('I will use the old town.');
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toContainText('I will use the old town.', { timeout: checkpointTurnTimeout });
 });
 
 test('renders inline visuals from the primary text stream and restores them in a narrow chat', async () => {

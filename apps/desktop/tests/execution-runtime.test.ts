@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import { LocalShell, localShellSupported } from '../electron/runtime/local-shell';
@@ -35,6 +36,41 @@ describe('durable runtime', () => {
       }, 'a'.repeat(64));
       store.close();
       store.finishApproval(approval, 'approved');
+      expect(store.db.prepare('SELECT state FROM approval_receipts WHERE id = ?').get(approval))
+        .toMatchObject({ state: 'expired' });
+    } finally {
+      store.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back schema changes when startup recovery fails and retries on reopen', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'aria-runtime-rollback-'));
+    const store = new RuntimeStore(directory);
+    try {
+      const approval = store.beginApproval({
+        conversation: 'chat', request: 'request', step: 'step', operation: 'browser_submit',
+      }, 'a'.repeat(64));
+      store.db.exec(`
+        DROP TABLE loop_checkpoints;
+        PRAGMA user_version = 7;
+        CREATE TRIGGER block_recovery BEFORE UPDATE ON approval_receipts
+        BEGIN SELECT RAISE(ABORT, 'fixture recovery blocked'); END;
+      `);
+      store.close();
+
+      expect(() => store.db).toThrow('fixture recovery blocked');
+      const database = new DatabaseSync(path.join(directory, 'runtime.sqlite'));
+      try {
+        expect(database.prepare('PRAGMA user_version').get()?.user_version).toBe(7);
+        expect(database.prepare("SELECT name FROM sqlite_schema WHERE name = 'loop_checkpoints'").get())
+          .toBeUndefined();
+        database.exec('DROP TRIGGER block_recovery');
+      } finally {
+        database.close();
+      }
+
+      expect(store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);
       expect(store.db.prepare('SELECT state FROM approval_receipts WHERE id = ?').get(approval))
         .toMatchObject({ state: 'expired' });
     } finally {

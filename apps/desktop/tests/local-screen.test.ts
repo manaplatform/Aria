@@ -169,6 +169,9 @@ async function localScreen() {
   };
 }
 
+// These workflows persist grants, observations and receipts in SQLite on disk.
+const displayWorkflowTimeout = 15_000;
+
 it('shares only the approved display and requests separate permission to open its file manager', async () => {
   const { driver, runtime, dispatch, signal, approve, close } = await localScreen();
   try {
@@ -243,7 +246,7 @@ it('shares only the approved display and requests separate permission to open it
   } finally {
     await close();
   }
-});
+}, displayWorkflowTimeout);
 
 const supportsScreenMouse = process.platform === 'darwin' || process.platform === 'win32';
 
@@ -554,6 +557,7 @@ it.runIf(supportsScreenMouse)(
       await close();
     }
   },
+  displayWorkflowTimeout,
 );
 
 it.runIf(supportsScreenMouse)(

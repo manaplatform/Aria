@@ -144,7 +144,9 @@ export class CapabilityHost implements OnModuleDestroy {
       }
     });
     signal.throwIfAborted();
-    if (!reply) throw new ToolError('TIMEOUT', 'The desktop capability service did not respond.');
+    if (!reply) throw new ToolError('TIMEOUT', command.type === 'checkpoint'
+      ? 'Saving the execution checkpoint timed out. Check Aria’s local encrypted storage.'
+      : 'The desktop capability service did not respond.');
     if (!reply.ok) {
       const message =
         reply.code === 'DUPLICATE_DISPATCH'
