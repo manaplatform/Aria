@@ -286,5 +286,5 @@ export function capabilityHostTimeoutMs(command: CapabilityHostCommand) {
   if (command.type === 'runtime' || (command.type === 'mcp' && command.command.action === 'invoke'))
     return executionLimits.operationMs;
   // A checkpoint waits for OS-backed encryption and a local database transaction.
-  return command.type === 'checkpoint' ? 15_000 : 5000;
+  return command.type === 'checkpoint' ? 30_000 : 5000;
 }

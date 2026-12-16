@@ -9,7 +9,6 @@ import { RuntimeError, type RuntimeStore } from '../runtime/store';
 
 export function migrateMcp(db: DatabaseSync) {
   db.exec(`
-    BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS mcp_servers (
       id TEXT PRIMARY KEY, config TEXT NOT NULL, revision INTEGER NOT NULL,
       enabled INTEGER NOT NULL, address TEXT, executable TEXT, models TEXT NOT NULL
@@ -32,8 +31,6 @@ export function migrateMcp(db: DatabaseSync) {
       PRIMARY KEY (server, capability)
     );
     CREATE TABLE IF NOT EXISTS mcp_options (id INTEGER PRIMARY KEY CHECK (id = 1), automatic INTEGER NOT NULL);
-    PRAGMA user_version = 12;
-    COMMIT;
   `);
 }
 

@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 
 export function migrateProactive(db: DatabaseSync) {
   db.exec(`
-    BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS proactive_settings (
       id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, settings TEXT NOT NULL,
       pulse_due INTEGER, zone TEXT NOT NULL
@@ -104,7 +103,5 @@ export function migrateProactive(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS proactive_commands (
       id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT, created INTEGER NOT NULL
     );
-    PRAGMA user_version = 9;
-    COMMIT;
   `);
 }

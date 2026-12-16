@@ -34,6 +34,7 @@ export function digest(bytes: string | Buffer) {
 }
 
 const desktopGrantFields = ['id', 'displayKey', 'label', 'provider'] as const;
+const runtimeSchemaVersion = 12;
 export type LocalDesktopGrant = Record<(typeof desktopGrantFields)[number], string>;
 
 export class RuntimeStore {
@@ -55,11 +56,12 @@ export class RuntimeStore {
     const db = new DatabaseSync(databaseFile);
     try {
       db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000; PRAGMA journal_mode = WAL;');
+      // Avoid repeated disk flushes when the first checkpoint opens the store.
+      db.exec('BEGIN IMMEDIATE');
       const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 12) throw new Error('This runtime profile requires a newer version of Aria.');
+      if (version > runtimeSchemaVersion) throw new Error('This runtime profile requires a newer version of Aria.');
       if (version === 0) {
         db.exec(`
-          BEGIN IMMEDIATE;
           CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL);
           CREATE TABLE sessions (
             id TEXT PRIMARY KEY, conversation TEXT NOT NULL, engine TEXT NOT NULL, provider TEXT NOT NULL,
@@ -114,13 +116,10 @@ export class RuntimeStore {
             id TEXT PRIMARY KEY, conversation TEXT NOT NULL, document TEXT NOT NULL,
             version TEXT NOT NULL, payload TEXT NOT NULL
           );
-          PRAGMA user_version = 1;
-          COMMIT;
         `);
       }
       if (version < 2) {
         db.exec(`
-          BEGIN IMMEDIATE;
           CREATE TABLE computer_sessions (
             id TEXT PRIMARY KEY, conversation TEXT NOT NULL, environment TEXT NOT NULL, target TEXT NOT NULL,
             provider TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL, lease INTEGER NOT NULL,
@@ -139,13 +138,10 @@ export class RuntimeStore {
             response TEXT NOT NULL, item TEXT NOT NULL, call TEXT NOT NULL, step TEXT NOT NULL,
             observation TEXT, state TEXT NOT NULL, PRIMARY KEY(session, response, call)
           );
-          PRAGMA user_version = 2;
-          COMMIT;
         `);
       }
       if (version < 3) {
         db.exec(`
-          BEGIN IMMEDIATE;
           CREATE TABLE programs (
             id TEXT PRIMARY KEY, conversation TEXT NOT NULL, turn TEXT NOT NULL,
             request TEXT NOT NULL, provider TEXT NOT NULL, revision TEXT NOT NULL,
@@ -160,25 +156,19 @@ export class RuntimeStore {
             started INTEGER NOT NULL, finished INTEGER,
             PRIMARY KEY(program, call), UNIQUE(program, fingerprint)
           );
-          PRAGMA user_version = 3;
-          COMMIT;
         `);
       }
       if (version < 4) {
         db.exec(`
-          BEGIN IMMEDIATE;
           CREATE TABLE program_results (
             program TEXT PRIMARY KEY REFERENCES programs(id) ON DELETE CASCADE,
             payload BLOB NOT NULL,
             expires INTEGER NOT NULL
           );
-          PRAGMA user_version = 4;
-          COMMIT;
         `);
       }
       if (version < 5) {
         db.exec(`
-          BEGIN IMMEDIATE;
           CREATE TABLE dispatch_turns (
             conversation TEXT NOT NULL, turn TEXT NOT NULL, attempt TEXT NOT NULL,
             PRIMARY KEY(conversation, turn)
@@ -191,13 +181,10 @@ export class RuntimeStore {
             FOREIGN KEY(conversation, turn) REFERENCES dispatch_turns(conversation, turn) ON DELETE CASCADE
           );
           CREATE INDEX dispatch_receipts_request ON dispatch_receipts(request, state);
-          PRAGMA user_version = 5;
-          COMMIT;
         `);
       }
       if (version < 6) {
         db.exec(`
-          BEGIN IMMEDIATE;
           CREATE TABLE provider_checkpoints (
             conversation TEXT NOT NULL, turn TEXT NOT NULL, request TEXT NOT NULL,
             provider TEXT NOT NULL, revision TEXT NOT NULL,
@@ -210,24 +197,18 @@ export class RuntimeStore {
             state TEXT NOT NULL, created INTEGER NOT NULL, decided INTEGER
           );
           CREATE INDEX approval_receipts_conversation ON approval_receipts(conversation, created);
-          PRAGMA user_version = 6;
-          COMMIT;
         `);
       }
       if (version < 7) {
         db.exec(`
-          BEGIN IMMEDIATE;
           CREATE TABLE local_desktop_grant (
             slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT NOT NULL,
             displayKey TEXT NOT NULL, label TEXT NOT NULL, provider TEXT NOT NULL
           );
-          PRAGMA user_version = 7;
-          COMMIT;
         `);
       }
       if (version < 8) {
         db.exec(`
-          BEGIN IMMEDIATE;
           CREATE TABLE loop_checkpoints (
             id TEXT PRIMARY KEY, conversation TEXT NOT NULL, turn TEXT NOT NULL,
             request TEXT NOT NULL, user_message TEXT NOT NULL, provider TEXT NOT NULL,
@@ -235,14 +216,14 @@ export class RuntimeStore {
             payload BLOB NOT NULL, expires INTEGER NOT NULL, UNIQUE(conversation, turn)
           );
           CREATE INDEX loop_checkpoints_expiry ON loop_checkpoints(expires);
-          PRAGMA user_version = 8;
-          COMMIT;
         `);
       }
       if (version < 9) migrateProactive(db);
       if (version < 10) migrateConnectors(db);
-      if (version < 11) migrateGithubDeviceFlow(db);
+      const migrateDeviceFlow = version < 11;
+      if (migrateDeviceFlow) migrateGithubDeviceFlow(db);
       if (version < 12) migrateMcp(db);
+      if (version < runtimeSchemaVersion) db.exec(`PRAGMA user_version = ${runtimeSchemaVersion}`);
       db.exec(`
         DELETE FROM loop_checkpoints WHERE expires <= unixepoch() * 1000;
         UPDATE loop_checkpoints SET state = 'recovering'
@@ -260,7 +241,9 @@ export class RuntimeStore {
         UPDATE computer_sessions SET state = 'recovering', lease = lease + 1
           WHERE state IN ('initializing', 'ready', 'running', 'waiting-for-approval', 'waiting-for-user', 'paused');
         UPDATE computer_provider_calls SET state = 'interrupted' WHERE state = 'received';
+        COMMIT;
       `);
+      if (migrateDeviceFlow) db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       this.database = db;
       return db;
     } catch (error) {
