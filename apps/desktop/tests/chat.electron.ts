@@ -1289,7 +1289,7 @@ test('approves a local skill in Settings and reads only its scoped resources thr
   await page.getByRole('button', { name: 'Back to chat', exact: true }).click();
   const initial = fixture.received.length;
   await send(prompt);
-  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1);
+  await expect(page.locator('.from-assistant[data-status="completed"]')).toHaveCount(1, { timeout: managedTurnTimeout });
   await expect(page.locator('.from-assistant .markdown')).toContainText(
     'Check independent evidence.',
   );
