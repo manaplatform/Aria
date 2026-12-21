@@ -51,6 +51,7 @@ afterEach(async () => {
 
 function installRuntime(options?: {
   aiBrowser?: boolean;
+  computerPolicy?: Pick<typeof defaultToolPolicy, 'computerLocal' | 'nativeRuntime'>;
   memoryEnabled?: boolean;
   workspacesCount?: number;
   onBrowser?: (req: ReturnType<typeof browserRequestSchema.parse>) => unknown;
@@ -100,6 +101,7 @@ function installRuntime(options?: {
   app.get(CapabilityHost).install(
     {
       ...defaultToolPolicy,
+      ...options?.computerPolicy,
       desktopRuntime: true,
       workspacesCount: options?.workspacesCount ?? 1,
       connectors: [
@@ -453,7 +455,8 @@ it('evaluates deterministic calculations cleanly without a shell', async () => {
 it('recovers via model-driven strategy adjustment when a read tool fails', async () => {
   const tabId = randomUUID();
   const documentId = randomUUID();
-  const { browserOps } = installRuntime({
+  const { browserOps, dispatchedRuntime } = installRuntime({
+    computerPolicy: { computerLocal: true, nativeRuntime: ['computer-image'] },
     onBrowser(req) {
       if (req.op === 'web_fetch') {
         throw { code: 'EXECUTION_FAILED', message: 'Static fetch blocked with HTTP 403.' };
@@ -520,11 +523,51 @@ it('recovers via model-driven strategy adjustment when a read tool fails', async
   fixture.finalReply(prompt, 'Recovered via browser: Verified dynamic content.');
 
   const res = await runChat([{ role: 'user', content: prompt }]);
+  expect(fixture.received[0].body.messages[0].content).toContain('discover web.web_fetch or browser.browser_open');
+  expect(fixture.received[0].body.messages[0].content).toContain('A selected local display supports Aria mode');
+  expect(dispatchedRuntime).toEqual([]);
   expect(browserOps).toEqual(['web_fetch', 'browser_open', 'browser_get_page', 'browser_extract']);
   expect(
     res.events.at(-1),
     JSON.stringify(res.events.filter((e) => e.type !== 'delta')),
   ).toMatchObject({ type: 'completed', partial: false });
+});
+
+it('reports verified computer transports and rejects an unsupported local mode before dispatch', async () => {
+  const { dispatchedRuntime } = installRuntime({
+    computerPolicy: { computerLocal: true, nativeRuntime: ['computer-image'] },
+    onRuntime: () => ({ data: { environments: [{
+      environment: 'local-desktop', available: true, supportedModes: ['aria'], actions: ['screenshot'],
+    }] } }),
+  });
+  const prompt = 'Check the selected display and try opening it in provider-native mode.';
+  const ids = ['computer.inspect', 'computer.open'];
+  fixture.queueTool(prompt, 'find_capabilities', { query: '', ids });
+  fixture.queueTool(prompt, 'load_capabilities', { ids });
+  fixture.queueTool(prompt, 'computer_inspect', {});
+  let inspected: unknown;
+  let rejected: unknown;
+  fixture.onToolResult(prompt, (value) => {
+    const result = value as { data?: { environments?: unknown }; problem?: unknown };
+    if (result.data?.environments) {
+      inspected = result.data;
+      return { name: 'computer_open', input: { environment: 'local-desktop', mode: 'openai-responses' } };
+    }
+    if (result.problem) rejected = result.problem;
+    return undefined;
+  });
+  fixture.finalReply(prompt, 'The local display uses Aria mode.');
+
+  await runChat([{ role: 'user', content: prompt }]);
+  expect(inspected).toMatchObject({
+    environments: [{ environment: 'local-desktop', supportedModes: ['aria'] }],
+    ariaImageVerified: true,
+    openAIResponsesVerified: false,
+  });
+  expect(rejected).toMatchObject({
+    code: 'CAPABILITY_UNAVAILABLE', message: 'For local-desktop, open the session with mode "aria".',
+  });
+  expect(dispatchedRuntime).toEqual(['computer.inspect']);
 });
 
 it('exposes unavailable capabilities cleanly in browse discovery and preserves transparent limitation explanations', async () => {

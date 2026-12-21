@@ -405,6 +405,7 @@ export class ComputerRuntime {
             {
               environment: 'managed-browser',
               available: browser,
+              supportedModes: ['aria', 'openai-responses'],
               ...(browser
                 ? {
                     actions: [
@@ -427,6 +428,7 @@ export class ComputerRuntime {
               available: this.drivers.some(
                 (item) => item.environment === 'virtual-desktop' && item.ready(),
               ),
+              supportedModes: ['aria', 'openai-responses'],
               actions: [
                 'screenshot',
                 'click',
@@ -442,6 +444,7 @@ export class ComputerRuntime {
             {
               environment: 'local-desktop',
               available: localActions.length > 0,
+              supportedModes: ['aria'],
               actions: localActions,
               ...(localActions.length === 0 && {
                 reason: 'Check the approved display and permissions in Settings → Tools.',
@@ -1112,16 +1115,20 @@ export class ComputerRuntime {
     if (input.actions.length > this.limits.batch)
       throw new RuntimeError('BUDGET_EXCEEDED', 'The action batch exceeds the configured limit.');
     const allowed = session.driver.actions?.(session.summary.conversationId, session.summary.id);
-    if (
-      input.actions.some(({ type }) =>
-        type === 'open_file_manager' || type === 'open_application'
-          ? !allowed?.includes(type)
-          : allowed && !allowed.includes(type),
-      )
-    )
+    const denied = input.actions.find(({ type }) =>
+      type === 'open_file_manager' || type === 'open_application'
+        ? !allowed?.includes(type)
+        : allowed && !allowed.includes(type),
+    );
+    if (denied)
       throw new RuntimeError(
         'PERMISSION_DENIED',
-        'The current desktop selection does not allow those actions.',
+        `The current session does not allow ${denied.type}.` +
+          (allowed ? ` Allowed actions: ${allowed.join(', ') || 'none'}.` : '') +
+          (session.summary.environment === 'local-desktop' &&
+          (denied.type === 'type' || denied.type === 'keypress')
+            ? ' For public website navigation, use an authorized Aria browser tool if available.'
+            : ''),
       );
     let reference = session.capture;
     if (
@@ -1130,7 +1137,7 @@ export class ComputerRuntime {
     )
       throw new RuntimeError(
         'INVALID_ARGUMENT',
-        'Use the latest observation ID from this computer session.',
+        'Call computer.observe for this session and copy its latest observation.id into observationId.',
       );
     const lease = session.lease;
     const outcomes: { index: number; action: string; status: string }[] = [];

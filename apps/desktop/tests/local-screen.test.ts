@@ -187,11 +187,37 @@ it('shares only the approved display and requests separate permission to open it
         ]),
       },
     });
+    await expect(dispatch('computer.inspect', {})).resolves.toMatchObject({
+      data: {
+        environments: expect.arrayContaining([expect.objectContaining({
+          environment: 'local-desktop', available: true, supportedModes: ['aria'],
+          actions: ['screenshot', 'open_file_manager'],
+        })]),
+      },
+    });
+    await expect(
+      dispatch('computer.open', { environment: 'local-desktop', mode: 'openai-responses' }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     const opened = await dispatch('computer.open', { environment: 'local-desktop', mode: 'aria' });
     expect(opened.data?.actions).toEqual(['screenshot', 'open_file_manager']);
     const sessionId = String(opened.data?.sessionId);
     const observed = await dispatch('computer.observe', { sessionId, format: 'structured' });
     const observationId = (observed.data?.observation as { id: string }).id;
+    await expect(dispatch('computer.act', {
+      sessionId,
+      observationId: randomUUID(),
+      actions: [{ type: 'open_file_manager' }],
+    })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: expect.stringContaining('copy its latest observation.id'),
+    });
+    await expect(dispatch('computer.act', {
+      sessionId,
+      observationId,
+      actions: [{ type: 'type', text: 'manadev.net' }],
+    })).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED', message: expect.stringContaining('authorized Aria browser tool'),
+    });
+    expect(approve).not.toHaveBeenCalled();
     await expect(
       dispatch('computer.act', {
         sessionId,

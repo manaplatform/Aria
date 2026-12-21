@@ -859,7 +859,14 @@ test('uses direct rendered evidence for Persian news and a site audit while asse
             '<meta name="description" content="مستندات"><meta name="robots" content="noindex">' +
             '<link rel="canonical" href="/"><link rel="alternate" hreflang="en" href="/en">' +
             '<script type="application/ld+json">{"@type":"Organization"}</script>' +
-            '<main><h1>ManaDev</h1><h3>Services</h3><img src="/one.png"><a href="/en">English</a></main></html>',
+            '<main><h1>ManaDev</h1><h3>Services</h3><img src="/one.png"><a href="/en">English</a>' +
+            [1, 2, 3, 4].map((index) => `<a href="/articles/${index}">مقاله ${index}</a>`).join('') +
+            '</main></html>',
+          );
+          const article = /^\/articles\/([1-4])$/.exec(pathname);
+          if (hostname === 'manadev.net' && article) return html(
+            `<html lang="fa" dir="rtl"><title>مقاله ${article[1]}</title>` +
+            `<article><h1>مقاله ${article[1]}</h1><p>متن آزمایشی مقاله ${article[1]}.</p></article></html>`,
           );
           if (hostname === 'manadev.net' && pathname === '/never') return new Promise<Response>((resolve) => {
             request.signal.addEventListener('abort', () => resolve(new Response('', { status: 499 })), { once: true });
@@ -943,8 +950,12 @@ test('uses direct rendered evidence for Persian news and a site audit while asse
     expect(commands).toEqual(['home', 'links', 'article', 'articleReady', 'articlePage', 'date', 'close']);
 
     const audit = 'Analyze manadev.net for SEO.';
+    const pageTools = ['browser_open', 'browser_get_page', 'browser_extract', 'browser_close']
+      .map((tool) => `browser.${tool}`);
     let seoMetadata: unknown;
     let seoPerformance: unknown;
+    provider.queueTool(audit, 'find_capabilities', { query: '', ids: pageTools });
+    provider.queueTool(audit, 'load_capabilities', { ids: pageTools });
     provider.queueOperations(audit, { steps: [step('auditHome', 'browser_open', { url: 'manadev.net' })] });
     provider.onToolResult(audit, (result) => {
       if (!Array.isArray(result) || !result[0]?.data) return;
@@ -957,6 +968,9 @@ test('uses direct rendered evidence for Persian news and a site audit while asse
       if (id === 'meta') {
         seoMetadata = data.metadata;
         seoPerformance = result[1]?.data?.performance;
+        return run([step('auditClosed', 'browser_close', { tabId: data.tabId }, [id])]);
+      }
+      if (id === 'auditClosed') {
         provider.finalReply(audit, 'Executive summary. The homepage declares noindex and one image lacks alt text. Search indexing was not measured.');
       }
     });
@@ -969,6 +983,45 @@ test('uses direct rendered evidence for Persian news and a site audit while asse
       alternates: [{ language: 'en', href: 'https://manadev.net/en' }],
     });
     expect(seoPerformance).toMatchObject({ domContentLoadedMs: expect.any(Number), viewport: expect.any(Object) });
+
+    const articlesPrompt = 'وارد manadev.net شو و عنوان و خلاصهٔ سه مقالهٔ اول را بنویس.';
+    let articles: { url: string; title: string; text: string }[] = [];
+    let sources: { url: string; sourceId: string }[] = [];
+    provider.queueTool(articlesPrompt, 'find_capabilities', { query: '', ids: pageTools });
+    provider.queueTool(articlesPrompt, 'load_capabilities', { ids: pageTools });
+    provider.queueOperations(articlesPrompt, { steps: [step('index', 'browser_open', { url: 'manadev.net' })] });
+    provider.onToolResult(articlesPrompt, (result) => {
+      if (!Array.isArray(result) || result.some(({ status }) => status !== 'completed')) return;
+      const [{ id, data }] = result;
+      if (id === 'index') return run([step('indexLinks', 'browser_get_page', { tabId: data.tabId }, [id])]);
+      if (id === 'indexLinks') {
+        const links = (result[0].references ?? []) as { url: string; sourceId: string }[];
+        sources = links.filter(({ url }) => new URL(url).pathname.startsWith('/articles/')).slice(0, 3);
+        if (sources.length === 3) return run([step('indexClosed', 'browser_close', { tabId: data.tabId }, [id])]);
+      }
+      if (id === 'indexClosed') return run(sources.map(({ sourceId }, index) =>
+        step(`article${index}`, 'browser_open', { sourceId }, ['indexLinks', id])));
+      if (id === 'article0') return run(result.map(({ id, data }, index) =>
+        step(`page${index}`, 'browser_get_page', { tabId: data.tabId }, [id])));
+      if (id === 'page0') return run(result.map(({ id, data }, index) =>
+        step(`body${index}`, 'browser_extract', { tabId: data.tabId, documentId: data.documentId, view: 'content' }, [id])));
+      if (id === 'body0') {
+        articles = result.map(({ data }) => ({ url: data.url, title: data.title, text: data.text }));
+        return run(result.map(({ id, data }, index) => step(`closed${index}`, 'browser_close', { tabId: data.tabId }, [id])));
+      }
+      if (id === 'closed0') {
+        provider.finalReply(articlesPrompt, articles.map(({ url, title, text }) =>
+          `[${title}](${url})\n\n${text}`).join('\n\n'));
+      }
+    });
+    await go(articlesPrompt);
+    await expect(page.locator('.from-assistant').last()).toContainText('متن آزمایشی مقاله 3.');
+    expect(articles).toEqual([1, 2, 3].map((index) => ({
+      url: `https://manadev.net/articles/${index}`,
+      title: `مقاله ${index}`,
+      text: expect.stringContaining(`متن آزمایشی مقاله ${index}.`),
+    })));
+    await expect(page.locator('.from-assistant').last()).toHaveAttribute('data-status', 'completed');
 
     const navigationTimeout = 'Try opening https://manadev.net/never';
     let timeout: unknown;

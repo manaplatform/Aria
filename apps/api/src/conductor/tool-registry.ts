@@ -252,22 +252,22 @@ const runtimeDescriptions: Record<RuntimeOperation, readonly [string, string, To
   'weather.compare': ['Compare weather', 'Compare structured weather forecasts for multiple locations.', 'read'],
   'computer.inspect': [
     'Inspect computer environments',
-    'Report the verified Computer Use environments and their limits.',
+    'Report available Computer Use environments, supported modes and actions, and the verified image transports for the current primary.',
     'read',
   ],
   'computer.open': [
     'Open computer session',
-    'Select an available environment and protocol. For the managed browser, use the tab ID returned by browser_open. The managed visual browser suspends network requests to protect external state.',
+    'Select an available environment and supported mode from computer.inspect. For local-desktop, use mode "aria". For the managed browser, use the tab ID returned by browser_open. The managed visual browser suspends network requests during visual interaction.',
     'local',
   ],
   'computer.observe': [
     'Observe computer',
-    'Read visible controls or capture an authorized screenshot from this session. Image transport requires a verified primary.',
+    'Read the current interface or capture an authorized screenshot. Use structured for an installed app launch and image for local mouse input. Copy the returned observation.id into computer.act. Image transport requires a verified primary.',
     'read',
   ],
   'computer.act': [
     'Interact with computer',
-    'Use the latest observation and the allowed actions for this session. If a local macOS display offers open_application, use it to open an installed app by exact name (for example Termius) or bundle identifier. Use a structured observation for app launches. Local mouse actions require the latest approved image observation. Use screenshot pixels for positions and drag paths, without keyboard modifiers. Check per-action results and observed state before claiming success.',
+    'Send only actions listed for this session. Copy observation.id from the newest observation result for the same session. If a local macOS display offers open_application, use the exact installed app name or bundle identifier with a structured observation. Local mouse actions require an approved image. Use screenshot pixels without keyboard modifiers. Local display typing and keypress are unavailable. Verify submitted input with a fresh observation.',
     'local',
   ],
   'computer.close': [
@@ -836,7 +836,7 @@ export class ToolRegistry {
             if (args.environment === 'local-desktop' && args.mode !== 'aria')
               throw new ToolError(
                 'CAPABILITY_UNAVAILABLE',
-                'The scoped local driver requires Aria semantic actions.',
+                'For local-desktop, open the session with mode "aria".',
               );
             if (
               args.mode === 'openai-responses' &&
@@ -972,6 +972,17 @@ export class ToolRegistry {
             signal,
             (event) => { if (event === 'approval') approval(); },
           );
+          if (operation === 'computer.inspect') {
+            const verified = this.host.current.nativeRuntime;
+            return {
+              ...value,
+              data: {
+                ...data,
+                ariaImageVerified: verified?.includes('computer-image') === true,
+                openAIResponsesVerified: verified?.includes('computer') === true,
+              },
+            };
+          }
           if (operation.startsWith('memory.') && value.privateContent) context.memoryPrivate = true;
           if (operation === 'computer.open') {
             const mode = computerOperations[operation].parse(input).mode;

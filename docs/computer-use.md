@@ -2,6 +2,8 @@
 
 Conductor discovers Computer Use in ordinary desktop chat. The primary explicitly selects an environment and protocol. Use **Settings → Web & Browser** to enable the Aria AI browser. Use **Settings → Tools** to verify OpenAI Computer Use or typed image results for the configured primary. The two probes send synthetic images and verify their continuation separately.
 
+For public website work, Aria can open a supplied domain in its isolated browser and follow observed links, or retrieve static pages through Web Fetch. Use a local desktop session for tasks that require the selected display or an installed app. The selected display supports Aria mode with the actions returned by `computer.inspect` and `computer.open`. It has no keyboard input for a local browser address bar.
+
 ## Environments
 
 - **Managed browser.** Open an authorized public page with Browser and attach its AI tab to Computer Use. Visual interaction quarantines the tab’s network. Use structured Browser tools for supported online form submission, or navigate the Computer Use session to a fresh, independently validated public page. Ordinary web research and Personal tabs retain their existing policies. Public downloads require an observed direct HTTPS link. The upload broker supports observed same-origin single-file multipart forms with an explicit file and destination approval. Forms with session credentials, other fields, or unsupported behavior remain user-controlled.
@@ -20,6 +22,8 @@ docker image inspect aria-virtual-desktop --format '{{.Id}}'
 ## Execution and data
 
 Electron main owns each foreground lease. Switching conversations, taking control, and stopping input invalidate earlier observation references. Provider action batches pass the same checks and approval prompts as Aria calls. The API forwards authorized observations only to the current primary. Browser and virtual desktop action records distinguish submitted input from verified results. An interrupted attempt can be uncertain even when the provider finished generating its tool call.
+
+Pass the latest `observation.id` from the same session as `observationId`. Observe again after a stale reference. Use a structured observation for an app launch and an approved image for local mouse input.
 
 Local mouse actions support movement, left/right/middle-click, double-click, left-button drag, and horizontal or vertical scrolling. Positions use screenshot pixels. Aria checks the current display identity, geometry, and the area around each target before input. The native helpers check OS permissions and keep each gesture within the selected display. A cursor move can be confirmed by the OS. Check a fresh screenshot for the visible effect of a click, drag, or scroll. The Windows driver uses standard desktop privileges, so secure desktops and apps that block injected mouse input remain user-controlled.
 

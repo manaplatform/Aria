@@ -102,7 +102,7 @@ export const computerOperations = {
   'computer.inspect': z.strictObject({}),
   'computer.open': z.strictObject({
     environment: computerEnvironment,
-    mode: computerMode,
+    mode: computerMode.describe('Use a supported mode from computer.inspect. Local desktop requires aria.'),
     tabId: id.optional(),
     restoreId: id.optional(),
     resumeId: id.optional(),
@@ -111,7 +111,7 @@ export const computerOperations = {
   'computer.observe': z.strictObject({ sessionId: id, format: z.enum(['structured', 'image']) }),
   'computer.act': z.strictObject({
     sessionId: id,
-    observationId: id.optional(),
+    observationId: id.optional().describe('Copy the latest observation.id returned for this session. Required for actions other than screenshot.'),
     actions: z.array(computerAction).min(1).max(computerLimits.actions),
     screenshot: z.boolean().optional(),
   }),
