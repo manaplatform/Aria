@@ -215,7 +215,7 @@ it('shares only the approved display and requests separate permission to open it
       observationId,
       actions: [{ type: 'type', text: 'manadev.net' }],
     })).rejects.toMatchObject({
-      code: 'PERMISSION_DENIED', message: expect.stringContaining('authorized Aria browser tool'),
+      code: 'PERMISSION_DENIED', message: expect.stringContaining('Action type is unavailable'),
     });
     expect(approve).not.toHaveBeenCalled();
     await expect(
@@ -275,6 +275,73 @@ it('shares only the approved display and requests separate permission to open it
 }, displayWorkflowTimeout);
 
 const supportsScreenMouse = process.platform === 'darwin' || process.platform === 'win32';
+
+it.runIf(process.platform === 'darwin')('requires a fresh toolbar observation and one-use approval for local typing and Enter', async () => {
+  const { driver, dispatch, signal, approve, close } = await localScreen();
+  let token = randomUUID();
+  let focused = true;
+  let frameRevision = 0;
+  capture.mockImplementation(async () => [{ display_id: '12', thumbnail: {
+    isEmpty: () => false,
+    getSize: () => ({ width: 8, height: 6 }),
+    toPNG: () => Buffer.concat([frame, Buffer.from([frameRevision])]),
+  } }]);
+  nativeCommand.mockClear();
+  nativeCommand.mockImplementation((input) => {
+    if (input.operation === 'screen_probe')
+      return { approved: true, displayKey: 'first', accessibility: true, keyboard: true };
+    if (input.operation === 'screen_keyboard_target') {
+      if (focused) return { keyboardTarget: { token, application: 'com.apple.Safari' } };
+      token = randomUUID();
+      return {};
+    }
+    if (input.operation === 'screen_keyboard') frameRevision++;
+    return focused ? { submitted: true } : { error: 'The approved toolbar field or focus changed.' };
+  });
+  try {
+    await driver.prepareScreen('', { id: 12, label: 'Display 1' }, signal, 'fixture');
+    const opened = await dispatch('computer.open', { environment: 'local-desktop', mode: 'aria', localOnly: true });
+    const sessionId = String(opened.data?.sessionId);
+    expect(opened.data?.actions).toEqual(expect.arrayContaining(['type', 'keypress']));
+    const observe = async (format: 'structured' | 'image') => {
+      const result = await dispatch('computer.observe', { sessionId, format });
+      expect(JSON.stringify(result.data)).not.toContain(token);
+      return (result.data?.observation as { id: string }).id;
+    };
+    const type = { type: 'type', text: 'manadev.net' };
+    const enter = { type: 'keypress', keys: ['Enter'] };
+    const act = (observationId: string, action: object) => dispatch('computer.act', {
+      sessionId, observationId, actions: [action], screenshot: true,
+    });
+    const sent = () => nativeCommand.mock.calls.filter(([input]) => input.operation === 'screen_keyboard');
+
+    await expect(act(await observe('structured'), type)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    const image = await observe('image');
+    await expect(act(image, { type: 'keypress', keys: ['Command', 'L'] })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(act(image, type)).resolves.toMatchObject({ data: { outcomes: [{ status: 'declined' }] } });
+    expect(sent()).toHaveLength(0);
+
+    approve.mockResolvedValueOnce(true);
+    const typed = await act(await observe('image'), type);
+    expect(typed.data).toMatchObject({ keyboard: { application: 'com.apple.Safari', keys: ['Enter'] }, outcomes: [{ status: 'submitted' }] });
+    expect(approve).toHaveBeenLastCalledWith('Allow this computer action once?', expect.stringContaining('com.apple.Safari\n\nType “manadev.net”'), expect.any(AbortSignal));
+    expect(sent().at(-1)?.[0]).toMatchObject({ token, action: type, bounds: display.bounds });
+    const afterTyping = (typed.data?.observation as { id: string }).id;
+    approve.mockImplementationOnce(async () => { focused = false; return true; });
+    await expect(act(afterTyping, enter)).resolves.toMatchObject({ commandProblem: { code: 'EXECUTION_FAILED' } });
+
+    const blurred = await observe('image');
+    await expect(act(blurred, enter)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    focused = true;
+    approve.mockResolvedValueOnce(true);
+    await expect(act(await observe('image'), enter)).resolves.toMatchObject({ data: { outcomes: [{ status: 'submitted' }] } });
+    expect(sent().at(-1)?.[0]).toMatchObject({ token, action: enter, bounds: display.bounds });
+  } finally {
+    nativeCommand.mockReset();
+    capture.mockReset();
+    await close();
+  }
+}, displayWorkflowTimeout);
 
 it.runIf(process.platform === 'darwin')(
   'opens a resolved app only after approval, even with an ongoing display grant',

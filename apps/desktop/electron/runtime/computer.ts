@@ -24,6 +24,7 @@ type Capture = {
   observation: ComputerObservation;
   bytes?: Uint8Array<ArrayBuffer>;
   geometryOnly?: boolean;
+  keyboard?: { token: string; application: string };
 };
 type InputAction = Exclude<ComputerAction, { type: 'screenshot' | 'wait' }>;
 type Status = ComputerSessionSummary['status'];
@@ -142,6 +143,7 @@ export interface ComputerDriver {
     action: InputAction,
     signal: AbortSignal,
     applicationToken?: string,
+    keyboardToken?: string,
   ): Promise<void | 'verified'>;
   owner(owner: string, target: string, id: string, user: boolean): void | Promise<void>;
   close(owner: string, target: string, id: string): void | Promise<void>;
@@ -385,8 +387,11 @@ export class ComputerRuntime {
   }
 
   private result(capture: Capture): RuntimeResult {
-    const { observation, bytes } = capture;
-    return { data: { observation }, ...(bytes && { computerImage: { observation, bytes } }) };
+    const { observation, bytes, keyboard } = capture;
+    return {
+      data: { observation, ...(keyboard && { keyboard: { application: keyboard.application, keys: ['Enter'] } }) },
+      ...(bytes && { computerImage: { observation, bytes } }),
+    };
   }
 
   async dispatch(request: Request, signal: AbortSignal): Promise<RuntimeResult> {
@@ -497,7 +502,7 @@ export class ComputerRuntime {
     if (!session || session.summary.conversationId !== owner)
       throw new RuntimeError(
         'CAPABILITY_UNAVAILABLE',
-        'Open an authorized computer session for this conversation.',
+        'Use an authorized computer session for this conversation. Call computer.inspect and copy the active session id, or open a session if none is active.',
       );
     this.guard(session, session.lease, signal);
     if (operation === 'computer.close') {
@@ -1123,12 +1128,9 @@ export class ComputerRuntime {
     if (denied)
       throw new RuntimeError(
         'PERMISSION_DENIED',
-        `The current session does not allow ${denied.type}.` +
-          (allowed ? ` Allowed actions: ${allowed.join(', ') || 'none'}.` : '') +
-          (session.summary.environment === 'local-desktop' &&
-          (denied.type === 'type' || denied.type === 'keypress')
-            ? ' For public website navigation, use an authorized Aria browser tool if available.'
-            : ''),
+        allowed?.length
+          ? `The current session supports ${allowed.join(', ')}. Action ${denied.type} is unavailable.`
+          : `Action ${denied.type} is unavailable in the current session.`,
       );
     let reference = session.capture;
     if (
@@ -1206,32 +1208,46 @@ export class ComputerRuntime {
         continue;
       }
       if (!reference) break;
-      const localPointer =
-        session.summary.environment === 'local-desktop' &&
-        isLocalPointerAction(action);
-      if (localPointer) {
-        if (request.programId)
-          throw new RuntimeError('PERMISSION_DENIED', 'Local mouse input requires a direct tool call.');
+      const local = session.summary.environment === 'local-desktop';
+      const localPointer = local && isLocalPointerAction(action);
+      const localKeyboard = local && (action.type === 'type' || action.type === 'keypress');
+      if (localPointer || localKeyboard) {
+        if (request.operation !== 'computer.act' || request.programId)
+          throw new RuntimeError('PERMISSION_DENIED', 'Local display input requires a direct tool call.');
         if (reference.observation.id !== input.observationId || !reference.bytes)
           throw new RuntimeError(
             'INVALID_ARGUMENT',
-            'Use the latest approved image observation for mouse input on the selected display.',
+            'Use the latest approved image observation for input on the selected display.',
           );
-        localPointerPoints(action, reference.observation.screenshot);
+      }
+      if (localPointer) localPointerPoints(action, reference.observation.screenshot);
+      if (localKeyboard) {
+        if (input.actions.length !== 1 || (action.type === 'keypress' &&
+          (action.keys.length !== 1 || !['Enter', 'Return'].includes(action.keys[0]))))
+          throw new RuntimeError('INVALID_ARGUMENT', 'Send local text or one Enter key in a separate action call.');
+        if (action.type === 'type' && (action.text.length > 256 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(action.text)))
+          throw new RuntimeError('INVALID_ARGUMENT', 'Local typing accepts up to 256 characters of single-line text.');
+        if (!reference.keyboard)
+          throw new RuntimeError('INVALID_ARGUMENT', 'Click a supported toolbar field and take a fresh image before typing or pressing Enter.');
       }
       const fingerprint = (capture: Capture) => {
+        if (localKeyboard) return capture.keyboard && digest(JSON.stringify([
+          capture.observation.revision, capture.keyboard.token,
+        ]));
         const target = localPointer ? session.driver.pointerFingerprint?.(capture, action) : undefined;
         return !localPointer || target ? this.captureDigest(capture, target) : undefined;
       };
       const expected = fingerprint(reference);
       if (!expected)
         throw new RuntimeError('INVALID_ARGUMENT', 'Observe the display again before sending mouse input.');
-      const current = await this.capture(session, !!reference.bytes, active);
-      if (expected !== fingerprint(current)) {
-        reference = current;
-        outcomes.push({ index, action: action.type, status: 'stale-observation' });
-        this.note(session, action.type, 'Stopped on changed interface');
-        break;
+      if (!localKeyboard) {
+        const current = await this.capture(session, !!reference.bytes, active);
+        if (expected !== fingerprint(current)) {
+          reference = current;
+          outcomes.push({ index, action: action.type, status: 'stale-observation' });
+          this.note(session, action.type, 'Stopped on changed interface');
+          break;
+        }
       }
       this.guard(session, lease, signal);
       let application;
@@ -1259,7 +1275,7 @@ export class ComputerRuntime {
         ]),
       );
       if (
-        (application?.requiresApproval || !this.standingAccess(session)) &&
+        (localKeyboard || application?.requiresApproval || !this.standingAccess(session)) &&
         (localPointer || (action.type !== 'move' && action.type !== 'scroll'))
       ) {
         this.state(session, 'waiting-for-approval', `Approve ${action.type.replaceAll('_', ' ')}`);
@@ -1268,7 +1284,9 @@ export class ComputerRuntime {
           : describeInput(action);
         const launch = action.type === 'open_file_manager' || action.type === 'open_application';
         const detail =
-          localPointer && action.type === 'move'
+          localKeyboard
+            ? `${reference.keyboard?.application}\n\n${consent}`
+            : localPointer && action.type === 'move'
             ? `${reference.observation.title}\n\nMove the pointer to (${action.x}, ${action.y}) in the approved screenshot.`
             : localPointer || launch
               ? `${reference.observation.title}\n\n${consent}`
@@ -1294,15 +1312,18 @@ export class ComputerRuntime {
           this.note(session, action.type, 'Declined');
           break;
         }
-        const checked = await this.capture(
-          session,
-          !!reference.bytes,
-          AbortSignal.any([signal, AbortSignal.timeout(computerLimits.actionMs)]),
-        );
-        if (expected !== fingerprint(checked)) {
-          reference = checked;
-          outcomes.push({ index, action: action.type, status: 'stale-approval' });
-          break;
+        // The helper rechecks the approved keyboard target after the dialog releases focus.
+        if (!localKeyboard) {
+          const checked = await this.capture(
+            session,
+            !!reference.bytes,
+            AbortSignal.any([signal, AbortSignal.timeout(computerLimits.actionMs)]),
+          );
+          if (expected !== fingerprint(checked)) {
+            reference = checked;
+            outcomes.push({ index, action: action.type, status: 'stale-approval' });
+            break;
+          }
         }
         this.state(session, 'running', `Interacting with interface`);
       }
@@ -1315,6 +1336,7 @@ export class ComputerRuntime {
           action,
           AbortSignal.any([signal, AbortSignal.timeout(computerLimits.actionMs)]),
           application?.token,
+          localKeyboard ? reference.keyboard?.token : undefined,
         );
         const status = result === 'verified' ? 'verified' : 'submitted';
         this.store.finish(attempt, status);

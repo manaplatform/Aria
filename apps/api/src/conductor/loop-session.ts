@@ -28,7 +28,7 @@ export function executionLimits(current: LoopLimits, previous?: LoopLimits) {
 
 type CheckpointState = Pick<
   LoopCheckpoint,
-  'budget' | 'privateContent' | 'memoryContent' | 'spendingLimit'
+  'budget' | 'privateContent' | 'memoryContent' | 'localComputerOnly' | 'spendingLimit'
 >;
 const checkpointInterval = 5000;
 
@@ -329,6 +329,7 @@ export class LoopSession {
       budget,
       privateContent: snapshot.privateContent,
       memoryContent: snapshot.memoryContent,
+      localComputerOnly: snapshot.localComputerOnly,
       pendingProviderWork: this.pendingProviderWork,
       spendingLimit: snapshot.spendingLimit,
       steering: [...this.steering],

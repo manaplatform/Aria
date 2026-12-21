@@ -24,6 +24,8 @@ const response = z.object({
   submitted: z.boolean().optional(),
   verified: z.boolean().optional(),
   applicationLaunch: z.boolean().optional(),
+  keyboard: z.boolean().optional(),
+  keyboardTarget: z.object({ token: z.uuid(), application: z.string().regex(/^[\w.-]+$/).max(256) }).optional(),
   application: z
     .object({
       token: z.string().uuid(),
@@ -107,7 +109,7 @@ class Helper {
       this.child.stdin.write(`${JSON.stringify({ id, operation, ...input })}\n`);
     });
     signal.throwIfAborted();
-    if (!value && (operation === 'screen_pointer' || operation === 'open_application'))
+    if (!value && ['screen_pointer', 'screen_keyboard', 'open_application'].includes(operation))
       throw new RuntimeError(
         'OUTCOME_UNCERTAIN',
         'The native driver stopped after receiving the action.',
@@ -140,7 +142,7 @@ class Helper {
 }
 
 type ScreenTarget = { id: number; label: string; requestPointerPermission?: boolean };
-type ScreenControl = { helper: Helper; displayKey: string; pointer: boolean; applicationLaunch: boolean };
+type ScreenControl = { helper: Helper; displayKey: string; pointer: boolean; keyboard: boolean; applicationLaunch: boolean };
 const screenActions = ['screenshot', 'open_file_manager'] as const;
 const pointerActions = ['move', 'click', 'double_click', 'drag', 'scroll'] as const;
 type Grant = { owner: string; expires: number; key?: string; revision: string } & (
@@ -238,6 +240,7 @@ export class LocalComputer implements ComputerDriver {
       ...screenActions,
       ...(control?.applicationLaunch ? ['open_application' as const] : []),
       ...(control?.pointer ? pointerActions : []),
+      ...(control?.keyboard ? ['type', 'keypress'] as const : []),
     ];
   }
 
@@ -453,6 +456,7 @@ export class LocalComputer implements ComputerDriver {
           helper,
           displayKey: proof.displayKey,
           pointer: !!proof.accessibility,
+          keyboard: !!proof.keyboard,
           applicationLaunch: !!proof.applicationLaunch,
         };
       }
@@ -472,6 +476,7 @@ export class LocalComputer implements ComputerDriver {
         'The selected display changed. Open a new local desktop session.',
       );
     control.pointer = proof.pointer;
+    control.keyboard = proof.keyboard;
     control.applicationLaunch = proof.applicationLaunch;
   }
 
@@ -516,7 +521,10 @@ export class LocalComputer implements ComputerDriver {
       }
       signal.throwIfAborted();
       if (!displayAccessGranted()) return { state: 'screen-permission', display };
-      return { state: found.control.pointer ? 'ready' : 'pointer-permission', display };
+      return {
+        state: found.control.pointer ? 'ready' : 'pointer-permission', display,
+        ...(found.control.keyboard && { keyboard: true as const }),
+      };
     } finally {
       found.control.helper.close();
     }
@@ -610,6 +618,12 @@ export class LocalComputer implements ComputerDriver {
       };
       if (!image) return { observation, geometryOnly: true };
       signal.throwIfAborted();
+      const keyboardTarget = async () => {
+        if (!grant.control?.keyboard) return;
+        const { helper, ...scope } = this.screenInput(owner, id, observation, 'type');
+        return (await helper.run('screen_keyboard_target', scope, signal)).keyboardTarget;
+      };
+      const before = await keyboardTarget();
       const side = computerLimits.frameSide;
       let frame = await captureDisplayThumbnail(display.id, { width: side, height: side });
       if (grant.control) await this.checkScreen(grant.control, display, signal);
@@ -620,6 +634,9 @@ export class LocalComputer implements ComputerDriver {
           'PERMISSION_DENIED',
           'The display changed during capture. Observe it again.',
         );
+      const keyboard = before && await keyboardTarget();
+      signal.throwIfAborted();
+      this.grant(owner, id);
       let bytes = frame.toPNG();
       if (bytes.length > computerLimits.imageBytes) {
         const width = Math.max(1, Math.floor(frame.getSize().width / 2));
@@ -629,6 +646,7 @@ export class LocalComputer implements ComputerDriver {
       return {
         observation: { ...observation, screenshot: frame.getSize() },
         bytes: new Uint8Array(bytes),
+        ...(keyboard?.token === before?.token && keyboard && { keyboard }),
       };
     }
     const captured = await grant.helper.run('observe', { image }, signal);
@@ -712,8 +730,18 @@ export class LocalComputer implements ComputerDriver {
     action: Parameters<ComputerDriver['input']>[4],
     signal: AbortSignal,
     applicationToken?: string,
+    keyboardToken?: string,
   ) {
     const grant = this.grant(owner, id);
+    if (grant.kind === 'screen' && (action.type === 'type' || action.type === 'keypress')) {
+      if (!keyboardToken)
+        throw new RuntimeError('PERMISSION_DENIED', 'Observe the focused toolbar field before sending input.');
+      const { helper, ...display } = this.screenInput(owner, id, observation, action.type);
+      const result = await helper.run('screen_keyboard', { ...display, token: keyboardToken, action }, signal);
+      if (!result.submitted)
+        throw new RuntimeError('OUTCOME_UNCERTAIN', 'Inspect the focused field before repeating keyboard input.');
+      return;
+    }
     if (
       grant.kind === 'screen' &&
       (isLocalPointerAction(action) || action.type === 'open_application')

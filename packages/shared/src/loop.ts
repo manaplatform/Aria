@@ -14,8 +14,8 @@ export const loopLimitsSchema = z.strictObject({
 });
 export type LoopLimits = z.infer<typeof loopLimitsSchema>;
 export const defaultLoopLimits: LoopLimits = {
-  iterations: 12,
-  steps: 20,
+  iterations: 28,
+  steps: 24,
   inputTokens: 600_000,
   outputTokens: 65_536,
   activeMs: 300_000,
@@ -125,6 +125,7 @@ export const loopCheckpointSchema = executionIdentitySchema.extend({
   budget: loopBudgetSchema,
   privateContent: z.boolean(),
   memoryContent: z.boolean(),
+  localComputerOnly: z.literal(true).optional(),
   pendingProviderWork: z.boolean(),
   spendingLimit: counter.optional(),
   steering: z.array(steeringText).max(8),

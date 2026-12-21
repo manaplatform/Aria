@@ -1032,13 +1032,14 @@ function registerIpc(): void {
       let display: Awaited<ReturnType<typeof chooseDisplay>>;
       let standingProvider: string | undefined;
       if (target === 'screen') {
-        let detail = 'Aria can ask to share screenshots, open a supported app, or use the mouse on this display. Each action requires your approval.';
+        const keyboard = process.platform === 'darwin' ? ' Aria asks before typing into a supported toolbar field or pressing Enter.' : '';
+        let detail = 'Aria can ask to share screenshots, open a supported app, or use the mouse on this display. Each action requires your approval.' + keyboard;
         if (standing) {
           const identity = chat.runtimeIdentity();
           if (!identity || !chat.getStatus().configured)
             throw new Error('Configure a primary model before allowing ongoing display access.');
           standingProvider = identity.key;
-          detail = `Allow Aria to send screenshots of the selected display to ${identity.model} at ${new URL(identity.endpoint).origin} and use its mouse controls and built-in desktop shortcuts from any active chat. Aria asks before opening other installed apps. Access continues after restart until you click Revoke.`;
+          detail = `Allow Aria to send screenshots of the selected display to ${identity.model} at ${new URL(identity.endpoint).origin} and use its mouse controls and built-in desktop shortcuts from any active chat. Aria asks before opening other installed apps.${keyboard} Access continues after restart until you click Revoke.`;
         }
         display = await chooseDisplay(window, 'Select a full screen', detail, true);
         if (!display || selection.signal.aborted) return false;

@@ -1,6 +1,7 @@
 import ColorSync
 import AppKit
 import ApplicationServices
+import Carbon
 import ScreenCaptureKit
 
 private enum DriverFailure: Error {
@@ -25,6 +26,11 @@ private func geometry(_ window: AXUIElement) -> CGRect? {
     return CGRect(origin: point, size: size)
 }
 
+private func element(_ source: AXUIElement, _ name: String) -> AXUIElement? {
+    guard let value = attribute(source, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
 @available(macOS 15.2, *)
 private final class Driver: NSObject, SCContentSharingPickerObserver {
     private var filter: SCContentFilter?
@@ -34,6 +40,31 @@ private final class Driver: NSObject, SCContentSharingPickerObserver {
     private var surface: CGRect?
     private var sharedDisplay: CGDirectDisplayID?
     private var preparedApp: (token: String, display: CGDirectDisplayID, target: InstalledApp)?
+    private var observedKeyboard: (token: String, target: KeyboardTarget)?
+
+    private struct KeyboardTarget {
+        let display: CGDirectDisplayID
+        let app: NSRunningApplication
+        let bundleID: String
+        let window: AXUIElement
+        let field: AXUIElement
+        let bounds: CGRect
+        let value: String
+        let selection: CFTypeRef?
+
+        func matches(_ other: KeyboardTarget) -> Bool {
+            display == other.display && app.processIdentifier == other.app.processIdentifier &&
+                app.launchDate == other.app.launchDate && bundleID == other.bundleID &&
+                CFEqual(window, other.window) && CFEqual(field, other.field) && bounds == other.bounds &&
+                value == other.value && {
+                    switch (selection, other.selection) {
+                    case (nil, nil): true
+                    case let (left?, right?): CFEqual(left, right)
+                    default: false
+                    }
+                }()
+        }
+    }
 
     private struct InstalledApp {
         let url: URL
@@ -73,13 +104,25 @@ private final class Driver: NSObject, SCContentSharingPickerObserver {
                 reply(id, ["error": "The selected display is unavailable or mirrored."])
                 return
             }
+            if sharedDisplay != display { observedKeyboard = nil }
             sharedDisplay = display
-            if input["requestPointerPermission"] as? Bool == true && !CGPreflightPostEventAccess() {
-                _ = CGRequestPostEventAccess()
+            if input["requestPointerPermission"] as? Bool == true {
+                if !CGPreflightPostEventAccess() {
+                    _ = CGRequestPostEventAccess()
+                } else if !AXIsProcessTrusted() {
+                    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                    _ = AXIsProcessTrustedWithOptions(options)
+                }
             }
-            reply(id, ["approved": true, "displayKey": key, "accessibility": CGPreflightPostEventAccess(), "applicationLaunch": true])
+            let posting = CGPreflightPostEventAccess()
+            reply(id, ["approved": true, "displayKey": key, "accessibility": posting,
+                       "keyboard": posting && AXIsProcessTrusted(), "applicationLaunch": true])
         case "screen_pointer":
             pointer(id, input)
+        case "screen_keyboard_target":
+            observeKeyboard(id, input)
+        case "screen_keyboard":
+            sendKeyboard(id, input)
         case "resolve_application":
             preparedApp = nil
             guard let display = approvedScreen(input), let name = input["application"] as? String,
@@ -191,6 +234,110 @@ private final class Driver: NSObject, SCContentSharingPickerObserver {
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue(),
               let value = CFUUIDCreateString(nil, uuid) else { return nil }
         return value as String
+    }
+
+    private func focusedKeyboardTarget(_ input: [String: Any]) -> KeyboardTarget? {
+        guard let display = approvedScreen(input), AXIsProcessTrusted(), CGPreflightPostEventAccess(),
+              !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != getppid(), let bundleID = app.bundleIdentifier else { return nil }
+        let accessibility = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(accessibility, 0.25)
+        guard let window = element(accessibility, kAXFocusedWindowAttribute),
+              let field = element(accessibility, kAXFocusedUIElementAttribute),
+              let role = attribute(field, kAXRoleAttribute) as? String,
+              [kAXTextFieldRole, kAXComboBoxRole].contains(role),
+              (attribute(field, kAXSubroleAttribute) as? String) != kAXSecureTextFieldSubrole,
+              (attribute(field, kAXEnabledAttribute) as? Bool) == true,
+              let bounds = geometry(field), !bounds.isEmpty, CGDisplayBounds(display).contains(bounds),
+              let value = attribute(field, kAXValueAttribute) as? String, value.utf16.count <= 4096,
+              belongsToToolbar(field, in: window) else { return nil }
+        var writable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
+              writable.boolValue else { return nil }
+        return KeyboardTarget(display: display, app: app, bundleID: bundleID, window: window,
+                              field: field, bounds: bounds, value: value,
+                              selection: attribute(field, kAXSelectedTextRangeAttribute))
+    }
+
+    private func belongsToToolbar(_ field: AXUIElement, in window: AXUIElement) -> Bool {
+        var view = field
+        var toolbar = false
+        for _ in 0..<16 {
+            guard let parent = element(view, kAXParentAttribute) else { return false }
+            if CFEqual(parent, window) { return toolbar }
+            let role = attribute(parent, kAXRoleAttribute) as? String
+            if role == "AXWebArea" || role == kAXSheetRole { return false }
+            toolbar = toolbar || role == kAXToolbarRole
+            view = parent
+        }
+        return false
+    }
+
+    private func observeKeyboard(_ id: String, _ input: [String: Any]) {
+        guard let target = focusedKeyboardTarget(input) else {
+            observedKeyboard = nil
+            reply(id, [:])
+            return
+        }
+        let token = observedKeyboard.flatMap { $0.target.matches(target) ? $0.token : nil } ?? UUID().uuidString
+        observedKeyboard = (token, target)
+        reply(id, ["keyboardTarget": ["token": token, "application": target.bundleID]])
+    }
+
+    private func sendKeyboard(_ id: String, _ input: [String: Any]) {
+        let observed = observedKeyboard
+        guard let observed, observed.token == input["token"] as? String,
+              let action = input["action"] as? [String: Any], let events = keyboardEvents(action) else {
+            reply(id, ["error": "Observe the focused toolbar field before sending keyboard input."])
+            return
+        }
+        let send = {
+            let modifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+            guard let target = self.focusedKeyboardTarget(input), observed.target.matches(target),
+                  CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == target.app.processIdentifier else {
+                self.observedKeyboard = nil
+                self.reply(id, ["error": "The approved toolbar field or focus changed. Observe it again."])
+                return
+            }
+            for event in events { event.postToPid(target.app.processIdentifier) }
+            self.reply(id, ["submitted": true])
+        }
+        // A trusted Aria approval can temporarily take focus from the approved application.
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == getppid(), observed.target.app.activate() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(160), execute: send)
+        } else {
+            send()
+        }
+    }
+
+    private func keyboardEvents(_ action: [String: Any]) -> [CGEvent]? {
+        let key: CGKeyCode
+        let text: String?
+        switch action["type"] as? String {
+        case "type":
+            guard let value = action["text"] as? String, (1...256).contains(value.utf16.count),
+                  value.range(of: #"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"#, options: .regularExpression) == nil else { return nil }
+            key = 0
+            text = value
+        case "keypress":
+            guard let keys = action["keys"] as? [String], keys == ["Enter"] || keys == ["Return"] else { return nil }
+            key = CGKeyCode(kVK_Return)
+            text = nil
+        default:
+            return nil
+        }
+        let source = CGEventSource(stateID: .privateState)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return nil }
+        down.flags = []
+        up.flags = []
+        if let text {
+            Array(text.utf16).withUnsafeBufferPointer { units in
+                down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units.baseAddress)
+            }
+        }
+        return [down, up]
     }
 
     private func pointer(_ id: String, _ input: [String: Any]) {

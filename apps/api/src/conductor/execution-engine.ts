@@ -741,7 +741,11 @@ export class ExecutionEngine {
             computerOutcomes.data?.some(({ status }) => status === 'submitted')) {
           this.unverified.set(id, { target, ordinal: ++this.ordinal });
           this.verificationUpdates.set(id, () => activity('completed', result, true));
-        } else if (['browser.browser_get_page', 'browser.browser_extract', 'browser.browser_wait', 'computer.observe'].includes(descriptor.id)) {
+        }
+        const actionImage = result.computerImage?.observation;
+        if (['browser.browser_get_page', 'browser.browser_extract', 'browser.browser_wait', 'computer.observe'].includes(descriptor.id) ||
+            (descriptor.id === 'computer.act' && actionImage?.sessionId === target &&
+              actionImage.id !== step.args?.observationId)) {
           this.observations.set(id, { target, ordinal: ++this.ordinal });
         }
       }

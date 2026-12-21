@@ -13,6 +13,7 @@ import {
   runtimeOperations,
   runtimeResultSchema,
   type RuntimeOperation,
+  type ComputerEnvironment,
   type ComputerImage,
   type ComputerProviderCall,
   modelRefSchema,
@@ -135,8 +136,9 @@ export interface ToolContext {
     blocked: ReadonlySet<string>;
   };
   hostedProgramsBlocked?: boolean;
+  localComputerOnly?: true;
   native?: OpenAIRuntime;
-  computer?: { sessionId: string; mode: 'aria' | 'openai-responses'; observationId?: string };
+  computer?: { sessionId: string; environment: ComputerEnvironment; mode: 'aria' | 'openai-responses'; observationId?: string };
   computerCall?: ComputerProviderCall;
   runtime?: { requestId: string; conversationId: string; assistantMessageId: string };
   runProgram?: (input: ProgramRequest, stepId: string, signal: AbortSignal) => Promise<StepValue>;
@@ -257,7 +259,7 @@ const runtimeDescriptions: Record<RuntimeOperation, readonly [string, string, To
   ],
   'computer.open': [
     'Open computer session',
-    'Select an available environment and supported mode from computer.inspect. For local-desktop, use mode "aria". For the managed browser, use the tab ID returned by browser_open. The managed visual browser suspends network requests during visual interaction.',
+    'Select a supported environment and mode from computer.inspect. For local-desktop, use mode "aria". Set localOnly to true when the user requires local desktop control and excludes alternative tools. Copy sessionId into subsequent calls. For the managed browser, use the tab ID returned by browser_open.',
     'local',
   ],
   'computer.observe': [
@@ -267,7 +269,7 @@ const runtimeDescriptions: Record<RuntimeOperation, readonly [string, string, To
   ],
   'computer.act': [
     'Interact with computer',
-    'Send only actions listed for this session. Copy observation.id from the newest observation result for the same session. If a local macOS display offers open_application, use the exact installed app name or bundle identifier with a structured observation. Local mouse actions require an approved image. Use screenshot pixels without keyboard modifiers. Local display typing and keypress are unavailable. Verify submitted input with a fresh observation.',
+    'Send only actions listed for this session. Copy observation.id and observation.sessionId from the latest result. Use a structured observation to launch an installed app by exact name or bundle ID. Local mouse and keyboard input require an approved image. Use screenshot pixels for pointer actions. When the image reports a focused keyboard target, submit type or a single Enter in a separate call. For visual workflows, set screenshot to true on each action to observe the result and continue in the same session.',
     'local',
   ],
   'computer.close': [
@@ -408,6 +410,10 @@ const localToolsForPrivateMemory = new Set([
   'knowledge.list', 'knowledge.search',
   'workspace.list_projects', 'workspace.repo_info', 'workspace.list_files',
   'workspace.search_files', 'workspace.read_file',
+]);
+
+const localComputerTools = new Set([
+  'computer.inspect', 'computer.open', 'computer.observe', 'computer.act', 'computer.close',
 ]);
 
 const descriptorTags: Record<string, string[]> = {
@@ -822,8 +828,17 @@ export class ToolRegistry {
           if (operation === 'shell.open' && input.backend === 'local' &&
               (this.host.current.localShell !== true || programId || context.proactive))
             throw new ToolError('CAPABILITY_UNAVAILABLE', 'Local Shell is available in foreground chat on macOS and Linux.');
+          if (context.localComputerOnly && (operation === 'computer.observe' || operation === 'computer.act') &&
+              (context.computer?.environment !== 'local-desktop' || context.computer.sessionId !== input.sessionId))
+            throw new ToolError('PERMISSION_DENIED', 'Open or resume the local desktop session for this turn and copy its sessionId.');
           if (operation === 'computer.open') {
             const args = computerOperations[operation].parse(input);
+            if ((args.localOnly || context.localComputerOnly) && args.environment !== 'local-desktop')
+              throw new ToolError('PERMISSION_DENIED', 'This turn requires the local desktop environment.');
+            if (args.localOnly) {
+              context.localComputerOnly = true;
+              await context.execution?.recordBudget();
+            }
             if (
               (args.environment === 'managed-browser' && !this.host.current.computerBrowser) ||
               (args.environment === 'virtual-desktop' && !this.host.current.computerVirtual) ||
@@ -985,9 +1000,9 @@ export class ToolRegistry {
           }
           if (operation.startsWith('memory.') && value.privateContent) context.memoryPrivate = true;
           if (operation === 'computer.open') {
-            const mode = computerOperations[operation].parse(input).mode;
+            const { mode, environment } = computerOperations[operation].parse(input);
             const sessionId = z.string().uuid().parse(data?.sessionId);
-            context.computer = { sessionId, mode };
+            context.computer = { sessionId, environment, mode };
           }
           if (operation === 'computer.close' && context.computer?.sessionId === input.sessionId)
             context.computer = undefined;
@@ -1319,6 +1334,8 @@ export class ToolRegistry {
     settingsRegistry?: Registry,
   ): string | undefined {
     const policy = this.host.current;
+    if (context?.localComputerOnly && !localComputerTools.has(descriptor.id))
+      return 'This turn is scoped to local desktop observation and input.';
     if (!descriptor.mcp && this.entries.get(descriptor.id) !== descriptor)
       return 'This tool definition changed. Discover the current version.';
     if (policy.disabled.includes(descriptor.id)) return 'Disabled in Tools settings.';

@@ -524,7 +524,7 @@ it('recovers via model-driven strategy adjustment when a read tool fails', async
 
   const res = await runChat([{ role: 'user', content: prompt }]);
   expect(fixture.received[0].body.messages[0].content).toContain('discover web.web_fetch or browser.browser_open');
-  expect(fixture.received[0].body.messages[0].content).toContain('A selected local display supports Aria mode');
+  expect(fixture.received[0].body.messages[0].content).toContain('environment local-desktop, mode aria, and localOnly true');
   expect(dispatchedRuntime).toEqual([]);
   expect(browserOps).toEqual(['web_fetch', 'browser_open', 'browser_get_page', 'browser_extract']);
   expect(
@@ -568,6 +568,90 @@ it('reports verified computer transports and rejects an unsupported local mode b
     code: 'CAPABILITY_UNAVAILABLE', message: 'For local-desktop, open the session with mode "aria".',
   });
   expect(dispatchedRuntime).toEqual(['computer.inspect']);
+});
+
+it('keeps an explicitly local website workflow in the desktop session and checkpoints its scope', async () => {
+  const sessionId = randomUUID();
+  const revision = randomUUID();
+  let observationId = randomUUID();
+  const performed: string[] = [];
+  const { dispatchedRuntime, browserOps, checkpoints } = installRuntime({
+    computerPolicy: { computerLocal: true, nativeRuntime: ['computer-image'] },
+    onRuntime(req) {
+      if (req.operation === 'computer.open') return { data: { sessionId } };
+      if (req.operation === 'computer.observe' || req.operation === 'computer.act') {
+        if (req.input.sessionId !== sessionId) throw { code: 'INVALID_ARGUMENT', message: 'Wrong session.' };
+        if (req.operation === 'computer.act') {
+          if (req.input.observationId !== observationId) throw { code: 'INVALID_ARGUMENT', message: 'Wrong observation.' };
+          performed.push((req.input.actions as { type: string }[])[0].type);
+          observationId = randomUUID();
+        }
+        const observation = {
+          id: observationId, sessionId, targetId: sessionId, revision,
+          at: Date.now(), environment: 'local-desktop', width: 64, height: 64,
+          devicePixelRatio: 1, screenshot: { width: 64, height: 64 },
+        };
+        const action = req.operation === 'computer.act' ? performed.at(-1) : undefined;
+        return {
+          data: { observation, ...(action && { outcomes: [{ action, status: 'submitted' }] }) },
+          computerImage: { observation, bytes: new Uint8Array(fixture.png) },
+        };
+      }
+      return {};
+    },
+  });
+  const prompt = 'در مرورگر سیستم manadev.net را با ابزار کنترل دسکتاپ باز کن. از مرورگر داخلی و HTTP استفاده نکن.';
+  const ids = ['computer.open', 'computer.observe', 'computer.act', 'browser.browser_open'];
+  fixture.queueTool(prompt, 'find_capabilities', { query: '', ids });
+  fixture.queueTool(prompt, 'load_capabilities', { ids });
+  fixture.queueTool(prompt, 'computer_open', { localOnly: true, environment: 'local-desktop', mode: 'aria' });
+  const actions = [
+    { type: 'open_application', application: 'Safari' },
+    { type: 'click', button: 'left', x: 30, y: 30 },
+    { type: 'type', text: 'manadev.net' },
+    { type: 'keypress', keys: ['Enter'] },
+    { type: 'scroll', x: 30, y: 30, scrollX: 0, scrollY: 500 },
+  ];
+  const resolutions: { stepId: string; evidenceStepId: string }[] = [];
+  let browserAvailable: boolean | undefined;
+  fixture.onToolResult(prompt, (value) => {
+    const result = value as {
+      id?: string;
+      data?: { sessionId?: string; observation?: { id: string; sessionId: string }; outcomes?: unknown[] };
+      items?: { id: string; available: boolean }[];
+    };
+    if (result.data?.sessionId)
+      return { name: 'find_capabilities', input: { query: '', ids: ['browser.browser_open'] } };
+    if (result.items?.length === 1) {
+      browserAvailable = result.items[0].available;
+      return { name: 'computer_observe', input: { sessionId, format: 'image' } };
+    }
+    if (result.id && result.data?.outcomes) resolutions.push({ stepId: result.id, evidenceStepId: result.id });
+    const observation = result.data?.observation;
+    if (observation && performed.length < actions.length) return {
+      name: 'computer_act', input: { sessionId: observation.sessionId, observationId: observation.id,
+        actions: [actions[performed.length]], screenshot: true },
+    };
+    if (resolutions.length === actions.length) return {
+      name: 'aria_reply_metadata',
+      input: { completion: { status: 'complete', verified: [], resolutions, unresolved: [] } },
+      provisional: 'Safari با ابزار کنترل دسکتاپ باز شد.',
+    };
+    return undefined;
+  });
+
+  const result = await runChat([{ role: 'user', content: prompt }]);
+  expect(browserAvailable).toBe(false);
+  expect(browserOps).toEqual([]);
+  expect(performed).toEqual(actions.map(({ type }) => type));
+  expect(dispatchedRuntime).toEqual(['computer.open', 'computer.observe', ...actions.map(() => 'computer.act')]);
+  expect(checkpoints.at(-1)?.localComputerOnly).toBe(true);
+  expect(resolutions).toHaveLength(actions.length);
+  expect(fixture.received.every(({ body }) =>
+    body.messages.flatMap(({ content }) => Array.isArray(content) ? content : [])
+      .filter(({ type }) => type === 'image_url').length <= 1)).toBe(true);
+  expect(result.text).toContain('Safari با ابزار کنترل دسکتاپ باز شد.');
+  expect(result.events.at(-1)).toMatchObject({ type: 'completed', partial: false });
 });
 
 it('exposes unavailable capabilities cleanly in browse discovery and preserves transparent limitation explanations', async () => {

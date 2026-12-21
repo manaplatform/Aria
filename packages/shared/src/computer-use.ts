@@ -103,12 +103,16 @@ export const computerOperations = {
   'computer.open': z.strictObject({
     environment: computerEnvironment,
     mode: computerMode.describe('Use a supported mode from computer.inspect. Local desktop requires aria.'),
+    localOnly: z.literal(true).optional().describe('Use with local-desktop when the user requires desktop input for this turn and excludes web, browser, API, or other alternative tools.'),
     tabId: id.optional(),
     restoreId: id.optional(),
     resumeId: id.optional(),
     application: z.enum(['mousepad', 'writer']).optional(),
   }),
-  'computer.observe': z.strictObject({ sessionId: id, format: z.enum(['structured', 'image']) }),
+  'computer.observe': z.strictObject({
+    sessionId: id.describe('Copy sessionId from computer.open or observation.sessionId. To find an existing session, copy sessions[].id from computer.inspect.'),
+    format: z.enum(['structured', 'image']),
+  }),
   'computer.act': z.strictObject({
     sessionId: id,
     observationId: id.optional().describe('Copy the latest observation.id returned for this session. Required for actions other than screenshot.'),
@@ -198,6 +202,7 @@ export const computerSessionSummary = z.strictObject({
 export type ComputerAction = z.infer<typeof computerAction>;
 export type LocalDesktopAccess = {
   display?: string;
+  keyboard?: true;
   state: 'off' | 'ready' | 'primary-changed' | 'screen-permission' | 'pointer-permission' | 'unavailable';
 };
 export type ComputerObservation = z.infer<typeof computerObservation>;

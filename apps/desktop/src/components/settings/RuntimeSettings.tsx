@@ -398,8 +398,12 @@ export function RuntimeSettings() {
             <div className="shortcut-row">
               <p className="muted" role="status">
                 <strong>{desktopAccess.display}</strong> · {desktopAccessMessage[desktopAccess.state]}
+                {desktopAccess.keyboard && ' Aria asks before typing into a focused toolbar field or pressing Enter.'}
+                {desktopAccess.state === 'ready' && window.aria?.platform === 'darwin' &&
+                  !desktopAccess.keyboard && ' Toolbar typing requires Accessibility access for the Aria helper.'}
               </p>
-              {desktopAccess.state !== 'ready' && desktopAccess.state !== 'primary-changed' && (
+              {desktopAccess.state !== 'primary-changed' && (desktopAccess.state !== 'ready' ||
+                (window.aria?.platform === 'darwin' && !desktopAccess.keyboard)) && (
                 <Button variant="ghost" disabled={busy} onClick={() => void localDesktop('recheck')}>
                   Check permissions
                 </Button>
