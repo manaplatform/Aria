@@ -30,7 +30,7 @@ type FixtureStep = {
   )[];
   dependsOn: string[];
 };
-type ToolReply = { name: string; input: unknown; provisional?: string };
+type ToolReply = { name: string; input: unknown; provisional?: string; reasoning?: string };
 type OperationReply = {
   name: 'fixture_operations';
   input: { steps: FixtureStep[] };
@@ -95,7 +95,7 @@ export async function createProviderFixture(options?: { tls: { key: Buffer; cert
     authorization?: string;
     body: {
       model: string;
-      messages: { role: string; content: string }[];
+      messages: { role: string; content: string; reasoning_content?: string }[];
       stream: boolean;
       tools?: unknown[];
       tool_choice?: unknown;
@@ -104,7 +104,7 @@ export async function createProviderFixture(options?: { tls: { key: Buffer; cert
   const mediaReceived: { path: string; body: string; authorization?: string }[] = [];
   const voiceReceived: Record<string, unknown>[] = [];
   let models = Object.keys(fixtureDescriptors);
-  const toolReplies = new Map<string, { name: string; input: unknown; provisional?: string }[]>();
+  const toolReplies = new Map<string, ToolReply[]>();
   const continuedReplies = new Map<string, ToolReply>();
   const toolResultReplies = new Map<string, (result: unknown) => ToolReply | undefined>();
   const operations = new Map<string, OperationState>();
@@ -325,7 +325,7 @@ export async function createProviderFixture(options?: { tls: { key: Buffer; cert
     if (scripts?.length) {
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
       for (const [delta, finish_reason] of [
-        [{ role: 'assistant', content: script?.provisional ?? '' }, null],
+        [{ role: 'assistant', content: script?.provisional ?? '', reasoning_content: script?.reasoning }, null],
         [
           {
             tool_calls: scripts.map((reply, index) => ({
@@ -346,6 +346,9 @@ export async function createProviderFixture(options?: { tls: { key: Buffer; cert
             created: 1,
             model: body.model,
             choices: [{ index: 0, delta, finish_reason }],
+            ...(finish_reason && script?.reasoning && {
+              usage: { prompt_tokens: 12_000, completion_tokens: 500, total_tokens: 12_500 },
+            }),
           })}\n\n`,
         );
       response.end('data: [DONE]\n\n');

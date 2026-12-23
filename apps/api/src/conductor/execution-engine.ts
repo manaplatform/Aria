@@ -500,6 +500,8 @@ export class ExecutionEngine {
         .digest('hex');
       const researchRetry = Boolean(descriptor.preflight && descriptor.effect !== 'consequential' &&
         (descriptor.effect === 'read' || descriptor.budget === 'navigations'));
+      const freshObservation = !program && descriptor.id === 'computer.observe' &&
+        this.context.computer?.environment === 'local-desktop';
       const verifiedReadRetry =
         researchRetry || (descriptor.effect === 'read' &&
         descriptor.program?.retry === 'verified-read' &&
@@ -525,7 +527,8 @@ export class ExecutionEngine {
         if (
           previousAttempt &&
           (!eligible || (researchRetry && (!retryOf || (!observation && afterMs !== 0)))) &&
-          !(researchRetry && descriptor.repeatable && this.results.get(previousAttempt.id)?.status === 'completed' && !retryOf)
+          !((researchRetry || freshObservation) && descriptor.repeatable &&
+            this.results.get(previousAttempt.id)?.status === 'completed' && !retryOf)
         ) {
           retryOffer = offer;
           throw new ToolError('DUPLICATE_DISPATCH', offer

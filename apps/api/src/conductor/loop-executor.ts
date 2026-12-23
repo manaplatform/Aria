@@ -33,6 +33,7 @@ import type { OpenAIRuntime } from '../providers/openai-runtime';
 import { RunAssets, RunError } from './run-assets';
 import { ToolRegistry } from './tool-registry';
 import { TurnBudget } from './turn-budget';
+import { compactDesktopContext } from './desktop-context';
 import { executionLimits, LoopSession } from './loop-session';
 import { ProgramBroker } from './program-broker';
 import { HostedProgramTurn, hostedProgramTool } from './hosted-program-turn';
@@ -76,22 +77,6 @@ const batchInput = z.strictObject({ operations: z.array(z.strictObject({
 })).min(1).max(conductorLimits.steps) });
 const questionInput = z.strictObject({ question: z.string().trim().min(1).max(1000) });
 const continueInput = z.strictObject({ reason: z.enum(['evaluate_results', 'revise_approach']) });
-
-function retainLatestDesktopImage(messages: ModelMessage[]) {
-  let retained = false;
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index];
-    if (message.role !== 'tool') continue;
-    for (let partIndex = message.content.length - 1; partIndex >= 0; partIndex--) {
-      const part = message.content[partIndex];
-      if (part.type !== 'tool-result' || part.output.type !== 'content' ||
-          (part.toolName !== 'computer_observe' && part.toolName !== 'computer_act')) continue;
-      const receipt = part.output.value.find((item) => item.type === 'text');
-      if (retained && receipt) message.content[partIndex] = { ...part, output: { type: 'text', value: receipt.text } };
-      retained = true;
-    }
-  }
-}
 
 type ModelCall = {
   toolCallId: string;
@@ -437,7 +422,7 @@ export class ConductorLoopExecutor {
         ] : []),
         ...(policy.computerBrowser || policy.computerVirtual || policy.computerLocal
           ? [
-              'When the user explicitly requires local desktop control or specifies the system browser with screenshots and desktop input, use computer.inspect and computer.open with environment local-desktop, mode aria, and localOnly true. Carry out the task in that session. Honor exclusions of the internal browser, APIs, and HTTP tools. If an operation cannot continue, recover within the local session or explain the exact blocker. Copy sessionId from computer.open and observationId from observation.id. Launch the installed browser with a structured observation. Use screenshot: true on visual actions to see each effect and continue with the returned observation. After clicking a toolbar field, type and press Enter in separate calls if the image reports keyboard readiness. Before leaving a page, record relevant visible findings in a short progress message accompanying the next tool call. Earlier desktop images are retired as new images arrive. Verify the pages and write the answer in ordinary prose unless the user requests a data format.',
+              'When the user explicitly requires local desktop control or specifies the system browser with screenshots and desktop input, use computer.inspect and computer.open with environment local-desktop, mode aria, and localOnly true. Honor exclusions of the internal browser, APIs, and HTTP tools. Copy sessionId from computer.open and the exact observation.id from the latest result for that session. If the ID is missing or stale, call computer.observe for a fresh image. Launch the installed browser with a structured observation. For visual navigation send one action with screenshot: true, use mouse actions without modifier keys, and check the returned image before continuing. When an image reports a keyboard target, type and press Enter in separate calls. Before scrolling past or leaving relevant content, include short notes of the visible findings alongside the next tool call. Record the title and relevant facts for each page you read. Earlier exchanges retain concise progress notes and operation receipts. Verify the pages and explain any specific blocker.',
               'To play requested audio or music on a public site, use the browser media capability. Use a user-supplied URL or discover a suitable playable source with Web Search. Report playback only after the tool confirms it. Ask a specific question if source choice requires user input, and explain the actual limitation if playback is unavailable.',
             ]
           : []),
@@ -559,8 +544,8 @@ export class ConductorLoopExecutor {
         const hasHostedNative = Object.hasOwn(nativeTools, 'aria_native_file_search') ||
           (active?.shell?.kind === 'hosted' && Object.hasOwn(nativeTools, 'aria_native_shell'));
         const nativeLimit = hasHostedNative ? Math.min(4, budget.remainingSteps) : 0;
-        if (context.localComputerOnly || context.computer?.environment === 'local-desktop')
-          retainLatestDesktopImage(messages);
+        if (!hosted && (context.localComputerOnly || context.computer?.environment === 'local-desktop'))
+          compactDesktopContext(messages, historicalMessages);
         const prepared = await budget.prepare(
           messages, historicalMessages, instructions, exposed, registry.primary,
           hosted?.transport.hasContinuation === true,
