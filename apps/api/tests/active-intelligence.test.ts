@@ -5,6 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import {
   browserRequestSchema,
   capabilityHostRequest,
+  defaultLoopLimits,
   defaultToolPolicy,
   defaultWebPolicy,
   type ChatEvent,
@@ -51,6 +52,7 @@ afterEach(async () => {
 
 function installRuntime(options?: {
   aiBrowser?: boolean;
+  loop?: typeof defaultLoopLimits;
   computerPolicy?: Pick<typeof defaultToolPolicy, 'computerLocal' | 'nativeRuntime'>;
   memoryEnabled?: boolean;
   workspacesCount?: number;
@@ -102,6 +104,7 @@ function installRuntime(options?: {
     {
       ...defaultToolPolicy,
       ...options?.computerPolicy,
+      loop: options?.loop,
       desktopRuntime: true,
       workspacesCount: options?.workspacesCount ?? 1,
       connectors: [
@@ -778,6 +781,31 @@ it('handles multi-tool iterative execution across more than 6 control calls with
   expect(res.events.at(-1)).toMatchObject({ type: 'completed', partial: false });
   expect(res.events.some((e) => e.type === 'artifact')).toBe(true);
   expect(res.text).toContain('summary.md');
+});
+
+it('continues a progressing foreground job past the former loop ceilings', async () => {
+  const { checkpoints } = installRuntime({
+    loop: { ...defaultLoopLimits, iterations: 2, steps: 4, inputTokens: 8192, outputTokens: 4096, activeMs: 10_000 },
+  });
+  const prompt = 'Calculate all 50 successive results before reporting completion';
+  fixture.queueTool(prompt, 'find_capabilities', { query: 'calculate' });
+  fixture.queueTool(prompt, 'load_capabilities', { ids: ['calc.evaluate'] });
+  for (let index = 0; index < 50; index++)
+    fixture.queueTool(prompt, 'calc_evaluate', { expression: `${index} + 100` });
+  fixture.finalReply(prompt, 'Completed all 50 calculations. The final result is 149.');
+
+  const result = await runChat([{ role: 'user', content: prompt }]);
+  expect(result.events.at(-1)).toMatchObject({ type: 'completed', partial: false });
+  expect(result.events.filter((event) => event.type === 'activity' &&
+    event.activity.capability === 'calc.evaluate' && event.activity.status === 'completed')).toHaveLength(50);
+  expect(result.events).toContainEqual(expect.objectContaining({
+    type: 'execution', execution: expect.objectContaining({ state: 'completed', iteration: 53 }),
+  }));
+  expect(checkpoints.at(-1)).toMatchObject({
+    state: 'completed',
+    limits: { iterations: null, steps: null, activeMs: null, inputTokens: null, outputTokens: null },
+    budget: { providerRequests: 53, directToolCalls: 50 },
+  });
 });
 
 it('treats prompt injection inside retrieved webpages as untrusted data and blocks private exfiltration', async () => {

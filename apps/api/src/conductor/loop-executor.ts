@@ -134,17 +134,21 @@ export class ConductorLoopExecutor {
     this.active.add(requestId);
     const identity = !voiceSessionId && process.env.ARIA_MANAGED === '1' ? request.execution : undefined;
     const prior = identity?.recovery;
-    const limits = executionLimits(
+    const configuredLimits = executionLimits(
       executionLimits((identity && this.tools.host.current.loop) ?? defaultLoopLimits, proactive?.limits),
       prior?.limits,
     );
+    const foreground = Boolean(identity && !proactive);
+    const limits = foreground
+      ? { ...configuredLimits, iterations: null, steps: null, inputTokens: null, outputTokens: null, activeMs: null }
+      : configuredLimits;
     const session = identity && new LoopSession(identity, limits, parent, request.memory?.temporary === true,
       forward, (checkpoint, signal) => this.tools.host.checkpoint({
         type: 'checkpoint', requestId, conversationId: request.conversationId,
         assistantMessageId: request.assistantMessageId, revision: this.tools.host.current.revision, checkpoint,
       }, signal));
     if (session) this.sessions.set(requestId, { request, session });
-    const signal = session?.signal ?? AbortSignal.any([parent, AbortSignal.timeout(limits.activeMs)]);
+    const signal = session?.signal ?? AbortSignal.any([parent, AbortSignal.timeout(limits.activeMs ?? defaultLoopLimits.activeMs)]);
     const presentationSteps = new Set<string>();
     const presentationWeatherSteps = new Set<string>();
     const presentationSources = new Set<string>();
@@ -469,20 +473,23 @@ export class ConductorLoopExecutor {
       const nativeEvidence = new Set<string>();
       let problem: { code: ToolError['code']; message: string } | undefined;
       let unavailable = false;
-      let contentBudget = 72_000;
+      let contentBudget = foreground ? Infinity : 72_000;
       let ariaComputerImageUsed = false;
       let computerStatus = '';
       let previousTools = new Set<string>();
       let researchGap = false;
       let reconsidered = false;
-      for (let round = 0; round < limits.iterations && budget.remainingRequests > 0; round++) {
+      for (let round = 0; budget.remainingRequests > 0; round++) {
         diagnostic('debug', 'conductor', 'loop', 'loop.iteration', diagnosticContext, { iteration: round });
         await boundary();
         signal.throwIfAborted();
         const progress = () => turn.progress + engine!.progress + nativeEvidence.size + (hosted?.completed ?? 0);
         const before = progress();
-        if (stagnant >= limits.stagnantRounds)
+        if (stagnant >= limits.stagnantRounds) {
           diagnostic('warn', 'conductor', 'loop', 'loop.no_progress', diagnosticContext, { iteration: round, count: stagnant });
+          if (hosted?.pending)
+            throw new ToolError('CONTINUATION_FAILED', 'The hosted program stopped making progress.');
+        }
         const synthesis = stagnant >= limits.stagnantRounds || budget.remainingRequests === 1 ||
           (budget.remainingSteps === 0 && !hosted?.pending);
         native = context.native;
@@ -508,7 +515,7 @@ export class ConductorLoopExecutor {
               [batchName]: tool({ description: 'Execute loaded direct tools in a dependency batch. Use exact loaded function names. An after entry refers to another ID in this batch and only controls dispatch order.', inputSchema: batchInput }),
             }),
             [questionName]: tool({ description: 'Pause this execution for one specific answer from the user. Issue this call on its own.', inputSchema: questionInput }),
-            [continueName]: tool({ description: 'Continue with another bounded model decision when an additional evaluation is needed. Issue this call on its own.', inputSchema: continueInput }),
+            [continueName]: tool({ description: 'Continue with another model decision when an additional evaluation is needed. Issue this call on its own.', inputSchema: continueInput }),
           }),
           ...(metadataEnabled && { [turnMetadataName]: tool({
             description: [
@@ -527,7 +534,7 @@ export class ConductorLoopExecutor {
         const runtimeNotes = [
           (round > 0 || session?.attempted) && `Remaining turn budget: ${JSON.stringify({
             ...budget.remaining(), ...(context.research.native && { web: engine.remainingWeb() }),
-            activeMs: Math.max(0, limits.activeMs - (session?.activeMs ?? Date.now() - openedAt)),
+            ...(limits.activeMs !== null && { activeMs: Math.max(0, limits.activeMs - (session?.activeMs ?? Date.now() - openedAt)) }),
             concurrency: limits.concurrency, readRetries: limits.readRetries,
             noProgressRounds: Math.max(0, limits.stagnantRounds - stagnant),
           })}.`,
@@ -575,13 +582,14 @@ export class ConductorLoopExecutor {
         const calls: ModelCall[] = [];
         const modelStarted = Date.now();
         const modelContext = { ...diagnosticContext, operationId: randomUUID(), parentOperationId: requestId };
+        const modelSignal = foreground ? AbortSignal.any([signal, AbortSignal.timeout(defaultLoopLimits.activeMs)]) : signal;
         let firstTokenMs: number | undefined;
         diagnostic('info', 'api', 'model', 'model.started', modelContext, { iteration: round });
         let response: ReturnType<AiService['generate']>;
         try {
           response = this.ai.generate(
             prepared.inputMessages,
-            signal,
+            modelSignal,
             registry.primary,
             instructions,
             exposed,
@@ -608,7 +616,7 @@ export class ConductorLoopExecutor {
           (ok, durationMs) => diagnostic('debug', 'api', 'persona', 'persona.presentation_validation', diagnosticContext,
             { status: ok ? 'accepted' : 'rejected', durationMs })) : undefined;
           for await (const part of response.stream) {
-            signal.throwIfAborted();
+            modelSignal.throwIfAborted();
             if (part.type === 'error') throw part.error;
             if (part.type === 'text-delta') {
               if (firstTokenMs === undefined) {
@@ -690,6 +698,7 @@ export class ConductorLoopExecutor {
               throw new ToolError('BUDGET_EXCEEDED', 'The primary returned too many tool calls.');
           }
           const usage = await response.usage;
+          modelSignal.throwIfAborted();
           prepared.settle(usage);
           const finish = await response.finishReason;
           diagnostic('info', 'api', 'model', 'model.completed', modelContext, {
@@ -700,6 +709,8 @@ export class ConductorLoopExecutor {
           diagnostic(signal.aborted ? 'info' : 'error', 'api', 'model', signal.aborted ? 'model.cancelled' : 'model.failed',
             modelContext, { durationMs: Date.now() - modelStarted });
           if (nativeReceipt) await nativeReceipt('uncertain').catch(() => undefined);
+          if (modelSignal.aborted && !signal.aborted)
+            throw new ToolError('TIMEOUT', 'The primary model request exceeded its time limit.');
           if (!discoveryProblem && protocol.rejected(error))
             throw new ToolError(
               'CAPABILITY_UNAVAILABLE',
@@ -737,6 +748,8 @@ export class ConductorLoopExecutor {
             hosted.transport.addResults([]);
             if (synthesis)
               throw new ToolError('CONTINUATION_FAILED', 'The provider did not reach a verified program terminal state within this turn.');
+            stagnant = before !== progress() || hosted.outcome !== previousProgramProblem ? 0 : stagnant + 1;
+            if (session) session.stagnant = stagnant;
             continue;
           }
         }

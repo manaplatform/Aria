@@ -2,11 +2,9 @@ import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
   defaultLoopLimits,
-  defaultProgramSettings,
   registryDraft,
   type ExecutionHistoryEntry,
   type LoopLimits,
-  type ProgramSettings,
   type RegistryInput,
   type RuntimeSettings,
   type ToolSettings,
@@ -41,11 +39,6 @@ const loopFields: {
   max: number;
   scale?: number;
 }[] = [
-  { name: 'iterations', label: 'Maximum model requests', min: 2, max: 48 },
-  { name: 'steps', label: 'Maximum tool attempts', min: 4, max: 32 },
-  { name: 'inputTokens', label: 'Maximum input tokens', min: 8192, max: 600_000 },
-  { name: 'outputTokens', label: 'Maximum output tokens', min: 4096, max: 65_536 },
-  { name: 'activeMs', label: 'Maximum active time (seconds)', min: 10, max: 1800, scale: 1000 },
   { name: 'concurrency', label: 'Concurrent operations', min: 1, max: 6 },
   { name: 'toolMs', label: 'Maximum tool time (seconds)', min: 1, max: 181, scale: 1000 },
   { name: 'readRetries', label: 'Retries for verified reads', min: 0, max: 4 },
@@ -68,7 +61,6 @@ export default function ConductorSettings() {
 
   const [toolSettings, setToolSettings] = useState<ToolSettings>();
   const [startupHealth, setStartupHealth] = useState<StartupHealth>();
-  const [program, setProgram] = useState<ProgramSettings>(defaultProgramSettings);
   const [runtime, setRuntime] = useState<RuntimeSettings>();
   const [history, setHistory] = useState<ExecutionHistoryEntry[]>([]);
   const [busy, setBusy] = useState(false);
@@ -104,7 +96,6 @@ export default function ConductorSettings() {
       .then(([tools, runtimeSnapshot, runs]) => {
         if (!mounted) return;
         setToolSettings(tools);
-        setProgram(tools.programming ?? defaultProgramSettings);
         setRuntime(runtimeSnapshot);
         setHistory(runs);
       })
@@ -150,14 +141,6 @@ export default function ConductorSettings() {
       delete next.embeddingTarget;
       setRuntime(await desktop().saveRuntimeSettings(next));
     }, 'Loop executor limits saved.');
-  };
-
-  const saveProgram = () => {
-    void run(async () => {
-      const next = await desktop().setProgramSettings(program);
-      setToolSettings(next);
-      setProgram(next.programming ?? defaultProgramSettings);
-    }, 'Programmatic tool calling settings saved.');
   };
 
   return (
@@ -317,7 +300,7 @@ export default function ConductorSettings() {
 
       <SettingsSection
         id="conductor-discovery"
-        title="Tool Discovery & Programmatic Calling"
+        title="Tool Discovery"
       >
         <SettingsGroup>
           <SettingsSelect
@@ -353,95 +336,13 @@ export default function ConductorSettings() {
               }
             />
           )}
-          <SettingsSelect
-            label="Programmatic tool calling backend"
-            description="Run bounded deterministic batches via isolated JavaScript or OpenAI Responses."
-            value={program.backend}
-            disabled={busy}
-            onChange={(value) =>
-              setProgram({ ...program, backend: value as ProgramSettings['backend'] })
-            }
-          >
-            <option value="off">Off</option>
-            <option value="managed">Aria isolated JavaScript</option>
-            <option value="openai-responses">OpenAI Responses</option>
-          </SettingsSelect>
-          {program.backend === 'managed' && (
-            <SettingsInput
-              label="Program runner image ID"
-              placeholder="sha256:…"
-              value={program.image ?? ''}
-              disabled={busy}
-              onChange={(event) =>
-                setProgram({ ...program, image: event.target.value.trim() || undefined })
-              }
-            />
-          )}
-          {program.backend === 'openai-responses' && (
-            <SettingsSelect
-              label="OpenAI continuation"
-              value={program.continuation}
-              disabled={busy}
-              onChange={(value) =>
-                setProgram({
-                  ...program,
-                  continuation: value === 'stored' ? 'stored' : 'stateless',
-                })
-              }
-            >
-              <option value="stateless">Stateless</option>
-              <option value="stored">Allow OpenAI response storage</option>
-            </SettingsSelect>
-          )}
-          {program.backend !== 'off' && (
-            <>
-              <SettingsInput
-                label="Tool calls per program"
-                type="number"
-                min={1}
-                max={12}
-                value={program.toolCalls}
-                disabled={busy}
-                onChange={(event) =>
-                  setProgram({ ...program, toolCalls: event.target.valueAsNumber || 1 })
-                }
-              />
-              <SettingsInput
-                label="Concurrent calls"
-                type="number"
-                min={1}
-                max={3}
-                value={program.parallel}
-                disabled={busy}
-                onChange={(event) =>
-                  setProgram({ ...program, parallel: event.target.valueAsNumber || 1 })
-                }
-              />
-              <SettingsInput
-                label="Program timeout (seconds)"
-                type="number"
-                min={5}
-                max={120}
-                value={program.milliseconds / 1000}
-                disabled={busy}
-                onChange={(event) =>
-                  setProgram({ ...program, milliseconds: (event.target.valueAsNumber || 5) * 1000 })
-                }
-              />
-            </>
-          )}
         </SettingsGroup>
-        <div className="settings-footer-bar">
-          <Button type="button" size="sm" disabled={busy || !toolSettings} onClick={saveProgram}>
-            {program.backend === 'off' ? 'Save program settings' : 'Verify and save program settings'}
-          </Button>
-        </div>
       </SettingsSection>
 
       <SettingsSection
         id="conductor-loop"
-        title="Loop Executor & Execution Limits"
-        description="Bounding controls enforced deterministically on every ConductorLoopExecutor run."
+        title="Execution Controls"
+        description="Chat jobs continue while making progress. These controls apply to individual operations and repeated attempts."
       >
         {runtime && (
           <>

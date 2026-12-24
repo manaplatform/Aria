@@ -2,28 +2,27 @@ import { randomUUID } from 'node:crypto';
 import {
   executionTerminalStates,
   loopCheckpointLifetime,
-  loopLimitsSchema,
+  loopExecutionLimitsSchema,
+  selectLoopReceipts,
   type ConductorActivity,
   type ConductorEvent,
   type ExecutionSnapshot,
   type LoopBudget,
   type LoopCheckpoint,
   type LoopCommand,
-  type LoopLimits,
+  type LoopExecutionLimits,
   type ManagedExecution,
 } from '@aria/shared';
 import { ToolError } from './capability-host';
 
-export function executionLimits(current: LoopLimits, previous?: LoopLimits) {
+export function executionLimits(current: LoopExecutionLimits, previous?: LoopExecutionLimits) {
   if (!previous) return current;
-  return loopLimitsSchema.parse(
-    Object.fromEntries(
-      (Object.keys(current) as (keyof LoopLimits)[]).map((key) => [
-        key,
-        Math.min(current[key], previous[key]),
-      ]),
-    ),
-  );
+  return loopExecutionLimitsSchema.parse(Object.fromEntries(
+    (Object.keys(current) as (keyof LoopExecutionLimits)[]).map((key) => {
+      const limit = Math.min(current[key] ?? Infinity, previous[key] ?? Infinity);
+      return [key, Number.isFinite(limit) ? limit : null];
+    }),
+  ));
 }
 
 type CheckpointState = Pick<
@@ -61,7 +60,7 @@ export class LoopSession {
 
   constructor(
     readonly identity: ManagedExecution,
-    readonly limits: LoopLimits,
+    readonly limits: LoopExecutionLimits,
     parent: AbortSignal,
     temporary: boolean,
     private readonly emit: (event: ConductorEvent) => void,
@@ -105,7 +104,7 @@ export class LoopSession {
 
   private startClock() {
     if (this.started !== undefined) return;
-    const remaining = this.limits.activeMs - this.elapsed;
+    const remaining = (this.limits.activeMs ?? Infinity) - this.elapsed;
     if (remaining <= 0) {
       this.deadline.abort(
         new DOMException('The execution reached its duration limit.', 'TimeoutError'),
@@ -113,6 +112,7 @@ export class LoopSession {
       return;
     }
     this.started = performance.now();
+    if (!Number.isFinite(remaining)) return;
     this.timer = setTimeout(
       () =>
         this.deadline.abort(
@@ -320,7 +320,7 @@ export class LoopSession {
       revision: ++this.revision,
       state: this.state,
       elapsedMs: Math.min(
-        this.limits.activeMs,
+        this.limits.activeMs ?? Infinity,
         this.activeMs + (this.started === undefined ? 0 : checkpointInterval),
       ),
       iteration: this.iteration,
@@ -334,7 +334,7 @@ export class LoopSession {
       spendingLimit: snapshot.spendingLimit,
       steering: [...this.steering],
       question: this.question,
-      receipts: [...this.receipts.values()].slice(-48),
+      receipts: selectLoopReceipts(this.receipts.values()),
     };
     const work = this.saving.then(async () => {
       if (this.durability === 'live') return;

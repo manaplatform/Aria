@@ -30,6 +30,10 @@ For remote semantic and hybrid ranking, enable an embedding model on an HTTPS co
 
 Use an artifact's card to preview, save, or attach it to a draft. Local artifacts receive opaque IDs after verification. Executable example skills are packaged with Aria and use the managed workspace.
 
+### Fill an Excel workbook
+
+Attach an `.xlsx` workbook in a saved chat and describe which fields to fill. The primary can discover `files.inspect_workbook` to find the worksheet and cell addresses, and `files.edit_workbook` to write a downloadable copy. Inspection asks before sharing cell contents with the configured primary. The edit runs in Aria's offline document sandbox and publishes a verified artifact in the same conversation. The source file, existing cell styles, and formulas are preserved. Aria writes text, numbers, and booleans to explicit addresses and asks Excel to recalculate when the copy opens. Formula cells, protected sheets, and digitally signed workbooks are outside this edit contract. Docker and Microsoft Excel are optional for this workflow.
+
 ## OpenAI provider modes
 
 Verify each mode individually in **Settings → Tools**. Verification is bound to the primary, endpoint, and credential. Hosted Shell and OpenAI File Search are separate operations that require approval before sending full file contents. Hosted containers use scoped inputs and explicit network policy. Results are correlated using Responses call identifiers. Native indexing is scoped to the selected attached versions, with provider expiration and cleanup at the end of the turn.

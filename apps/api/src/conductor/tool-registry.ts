@@ -342,6 +342,16 @@ const runtimeDescriptions: Record<RuntimeOperation, readonly [string, string, To
     'Read text or a bounded document excerpt from an authorized attachment. Use File Search for targeted evidence across larger files.',
     'read',
   ],
+  'files.inspect_workbook': [
+    'Inspect Excel workbook',
+    'List worksheets in an authorized .xlsx attachment or read cell addresses and values on a named sheet. Use nextRow and nextColumn to inspect further cells. For a longer value, request its exact cell address.',
+    'read',
+  ],
+  'files.edit_workbook': [
+    'Edit Excel workbook',
+    'Save a downloadable copy of an authorized .xlsx workbook after updating exact cells. Inspect the workbook first when destinations are unknown. Use text for IDs, phone numbers, and identifiers with leading zeros. Supply only supported values from the user or verified evidence. The source workbook is kept intact.',
+    'local',
+  ],
   'skills.run_script': [
     'Run skill script',
     'Run a reviewed script by its exact skill version and script ID inside an authorized workspace.',
@@ -738,6 +748,8 @@ export class ToolRegistry {
       z.ZodType<Record<string, unknown>>,
     ][]) {
       const [name, description, effect] = runtimeDescriptions[operation];
+      const workbook = operation === 'files.inspect_workbook' || operation === 'files.edit_workbook';
+      const publishesFile = operation === 'artifacts.publish' || operation === 'files.edit_workbook';
       const program: ToolDescriptor['program'] =
         operation === 'knowledge.search' || operation === 'files.read_document'
           ? {
@@ -784,24 +796,27 @@ export class ToolRegistry {
         name,
         description,
         input: schema,
-        output: operation === 'artifacts.publish' ? 'file' : 'data',
+        output: publishesFile ? 'file' : 'data',
         capability: operation,
         effect,
         dependency: 'local',
         permission: operation.startsWith('memory.') ? 'Active memory scope and trusted desktop approval' : operation.startsWith('weather.') || operation.startsWith('location.') ? 'Weather settings and authorized desktop conversation; device location requires explicit permission.' : 'Authorized desktop conversation runtime',
         timeoutMs: executionLimits.operationMs + 1000,
         parallelRead: operation.startsWith('weather.') || operation === 'location.search' || operation.startsWith('workspace.') || (operation.startsWith('memory.') && effect === 'read') ||
-          operation === 'knowledge.list' || operation === 'knowledge.search' || operation === 'files.read_document',
+          operation === 'knowledge.list' || operation === 'knowledge.search' || operation === 'files.read_document' ||
+          operation === 'files.inspect_workbook',
         repeatable: operation.startsWith('weather.') || operation.startsWith('location.') || operation === 'computer.observe' || operation === 'computer.act' ||
           operation.startsWith('workspace.') ||
+          operation === 'files.inspect_workbook' ||
           (operation.startsWith('memory.') && effect === 'read'),
         ...(program && { program, programmaticEligible: true, modes: ['direct', 'programmatic'] }),
-        artifacts: operation === 'artifacts.publish' || operation === 'computer.transfer',
+        artifacts: publishesFile || operation === 'computer.transfer',
         citations: operation === 'knowledge.search',
         available: (context) =>
           Boolean(
             context.runtime &&
             this.host.current.desktopRuntime &&
+            (!workbook || !context.proactive) &&
             (!(operation.startsWith('weather.') || operation.startsWith('location.')) || !context.privateContent && !context.memoryPrivate && !context.memoryBlocked && !context.connectorPrivate && !context.proactive) &&
             (!operation.startsWith('workspace.') || this.host.current.workspacesCount !== 0) &&
             (!operation.startsWith('computer.') ||
@@ -953,6 +968,7 @@ export class ToolRegistry {
               'shell.fetch',
               'knowledge.search',
               'files.read_document',
+              'files.inspect_workbook',
               'skills.run_script',
               'workspace.search_files',
               'workspace.read_file',

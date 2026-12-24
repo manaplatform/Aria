@@ -7,7 +7,7 @@ Aria's configured primary decides whether to answer, discover capabilities, use 
 | Control | Behavior |
 | --- | --- |
 | Pause | Stops admitting new work at the execution boundary. Already-dispatched work can settle and pending desktop prompts are withdrawn. Chat shows **Pausing** while the executor drains. |
-| Resume | Continues a paused session under its remaining limits and current permissions. |
+| Resume | Continues a paused session with its existing receipts, spending accounting, and current permissions. |
 | Steer | Adds a user instruction to the same execution. The executor discards decisions that have not entered dispatch and gives the primary the new instruction at the next safe boundary. |
 | Answer | Supplies the requested clarification to the waiting execution. |
 | Stop | Cancels the request, fences further dispatch, and disables recovery for that execution. Verified output and uncertain operation history remain visible. |
@@ -39,11 +39,11 @@ Memory recall remains model-driven. Recalled excerpts stay outside the recovery 
 
 ## Limits and verification
 
-**Settings → Tools → Execution limits** controls model requests, tool attempts, token ceilings, active time, concurrency, operation timeout ceilings, verified-read retries, and stagnation. Defaults are 12 model requests, 20 tool attempts, five active minutes, three simultaneous operations, up to two eligible read retries, and a cutoff after three stagnant rounds. **Web & Browser** has independent search, HTTP fetch, navigation, inspection, and screenshot allowances. The primary sees remaining limits on continuation. Invalid inputs consume a general attempt. Outbound work consumes its operation allowance once dispatch begins. Repeating a failed research operation requires the prior attempt ID and an eligible retry condition. The existing verified spending cap applies to primary, delegated, and nested work, including reservations carried into an explicit resume. Waits for pause or clarification suspend the active clock and expire within the session's idle window.
+Foreground desktop chat continues while it makes progress, with no cumulative cap on model requests, tool attempts, tokens, or active time. It keeps the latest user instructions and tool exchange when projecting older completed exchanges into the model context. **Settings → Conductor → Execution Controls** sets concurrency, tool timeout ceilings, verified-read retries, and the cutoff for rounds without progress. Each model request has its own timeout. **Web & Browser** has independent search, HTTP fetch, navigation, inspection, and screenshot allowances. Outbound work consumes its operation allowance once dispatch begins. Repeating a failed research operation requires the prior attempt ID and an eligible retry condition. A configured spending cap applies to primary, delegated, and nested work, including reservations carried into an explicit resume. Paused sessions and clarification waits expire within the session's idle window. Standalone, Live Voice, and proactive executions use bounded loop budgets.
 
 Built browser fixtures run with the normal Electron suite. `ARIA_RUN_PUBLIC_BROWSER_SMOKE=1` enables the public-site smoke test with a fixture model. `ARIA_RUN_PUBLIC_RESEARCH_EVAL=1` enables the live desktop research evaluation with an explicitly configured `OPENAI_MODEL` and `OPENAI_API_KEY`. Run the live evaluation separately from CI and review the recorded activity and sources.
 
-For example, set **Maximum model requests** to `8` and **Maximum active time** to `120` seconds to bound short research tasks. Save runtime settings to apply the limits to new work. An explicit resume applies the stricter of the saved and current values.
+A foreground resume applies the stricter saved and current operation controls. Interrupted foreground checkpoints created with earlier cumulative limits can resume with the same accounting and receipt checks.
 
 Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`, `pnpm licenses:check`, and the built Electron suite on macOS and Windows. `node tests/conductor-benchmark.mts` measures direct chat, discovery, and independent tool calls against a local provider fixture. Live providers, OS permissions, optional isolated backends, and packaged builds each need their own validation. Mana-Agent has no registered connector in this checkout. Exact configured model delegation uses the shared registry.
 

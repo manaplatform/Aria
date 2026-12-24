@@ -24,6 +24,15 @@ export const defaultLoopLimits: LoopLimits = {
   readRetries: 2,
   stagnantRounds: 3,
 };
+// A foreground turn meters work without applying cumulative ceilings.
+export const loopExecutionLimitsSchema = loopLimitsSchema.extend({
+  iterations: loopLimitsSchema.shape.iterations.nullable(),
+  steps: loopLimitsSchema.shape.steps.nullable(),
+  inputTokens: loopLimitsSchema.shape.inputTokens.nullable(),
+  outputTokens: loopLimitsSchema.shape.outputTokens.nullable(),
+  activeMs: loopLimitsSchema.shape.activeMs.nullable(),
+});
+export type LoopExecutionLimits = z.infer<typeof loopExecutionLimitsSchema>;
 export const loopCheckpointLifetime = 24 * 60 * 60_000;
 export const loopCheckpointBytes = 40_000;
 
@@ -51,7 +60,7 @@ export const executionTerminalStates = new Set<z.infer<typeof executionStateSche
 export const executionSnapshotSchema = executionIdentitySchema.extend({
   state: executionStateSchema,
   durability: z.enum(['pending', 'live', 'saved']),
-  iteration: z.number().int().min(0).max(48),
+  iteration: z.number().int().nonnegative(),
   pausing: z.boolean().optional(),
   question: z.strictObject({ id: z.uuid(), text: z.string().min(1).max(1000) }).optional(),
 });
@@ -113,6 +122,14 @@ export const loopReceiptSchema = z.strictObject({
   sourceId: z.uuid().optional(),
   dependencyState: z.enum(['ready', 'invalid', 'none']).optional(),
 });
+const loopReceiptLimit = 48;
+
+export function selectLoopReceipts(receipts: Iterable<z.infer<typeof loopReceiptSchema>>) {
+  const unresolved = (receipt: z.infer<typeof loopReceiptSchema>) =>
+    Number(receipt.state === 'uncertain' || receipt.state === 'pending');
+  return [...receipts].sort((first, second) => unresolved(first) - unresolved(second)).slice(-loopReceiptLimit);
+}
+
 export const loopCheckpointSchema = executionIdentitySchema.extend({
   version: z.literal(1),
   revision: generation,
@@ -121,7 +138,7 @@ export const loopCheckpointSchema = executionIdentitySchema.extend({
   elapsedMs: counter,
   iteration: counter,
   stagnant: counter,
-  limits: loopLimitsSchema,
+  limits: loopExecutionLimitsSchema,
   budget: loopBudgetSchema,
   privateContent: z.boolean(),
   memoryContent: z.boolean(),
@@ -130,7 +147,7 @@ export const loopCheckpointSchema = executionIdentitySchema.extend({
   spendingLimit: counter.optional(),
   steering: z.array(steeringText).max(8),
   question: executionSnapshotSchema.shape.question,
-  receipts: z.array(loopReceiptSchema).max(48),
+  receipts: z.array(loopReceiptSchema).max(loopReceiptLimit),
 });
 export type LoopCheckpoint = z.infer<typeof loopCheckpointSchema>;
 export const managedExecutionSchema = executionIdentitySchema.extend({

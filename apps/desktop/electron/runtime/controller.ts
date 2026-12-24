@@ -33,7 +33,8 @@ import {
   searchFiles,
 } from '../project';
 import { downloadVerified } from './downloads';
-import { extractDocument } from './extraction';
+import { editWorkbook, extractDocument, inspectWorkbook } from './extraction';
+import { documentFormats } from './file-formats';
 import { LocalEmbeddings, embeddingRevision } from './embeddings';
 import { DocumentLibrary } from './library';
 import { Knowledge, type SearchFile } from './knowledge';
@@ -207,7 +208,8 @@ export class DesktopRuntime {
     if (request.voiceSessionId)
       throw new RuntimeError('PERMISSION_DENIED', 'Open desktop chat to use the runtime.');
     signal.throwIfAborted();
-    if (request.operation === 'artifacts.publish') await this.expireArtifacts();
+    if (request.operation === 'artifacts.publish' || request.operation === 'files.edit_workbook')
+      await this.expireArtifacts();
     switch (request.operation) {
       case 'program.checkpoint': {
         const input = checked(storedCheckpointSchema.safeParse(request.input));
@@ -366,6 +368,24 @@ export class DesktopRuntime {
         const file = await this.getScoped(request.conversationId, fileId);
         await this.allowContent(request, [file], signal);
         return this.knowledge.read(file, offset ?? 0, signal);
+      }
+      case 'files.inspect_workbook': {
+        const { fileId, ...range } = checked(runtimeOperations[request.operation].safeParse(request.input));
+        const file = await this.getWorkbook(request.conversationId, fileId);
+        await this.allowContent(request, [file], signal);
+        return { ...await inspectWorkbook(file.bytes, range, signal), privateContent: true };
+      }
+      case 'files.edit_workbook': {
+        const { fileId, filename, changes } = checked(runtimeOperations[request.operation].safeParse(request.input));
+        return this.lock(request.requestId, async () => {
+          const file = await this.getWorkbook(request.conversationId, fileId);
+          const bytes = await editWorkbook(file.bytes, changes, signal);
+          this.checkArtifactCapacity(request.requestId, bytes.length);
+          signal.throwIfAborted();
+          const asset = await this.assets.put(bytes, filename, documentFormats['.xlsx']);
+          await this.adoptArtifact(asset, request.conversationId, request.requestId, { stepId: request.stepId }, signal);
+          return { artifact: { ...asset, storage: 'desktop' }, privateContent: true };
+        });
       }
       case 'knowledge.list': {
         const semantic =
@@ -526,21 +546,7 @@ Skills: ${[...references, ...inline].join(', ') || 'none'}`,
             const { asset } = await this.assets.get(String(existing.id));
             return { artifact: { ...asset, storage: 'desktop' } };
           }
-          const counts = this.store.db
-            .prepare(
-              `
-            SELECT
-              COALESCE(SUM(CASE WHEN request = ? THEN 1 ELSE 0 END), 0) AS per_turn,
-              COALESCE(SUM(size), 0) AS total
-            FROM artifacts WHERE state = 'available'
-          `,
-            )
-            .get(request.requestId);
-          if (Number(counts?.per_turn) >= 4 || Number(counts?.total) + bytes.length > 512_000_000)
-            throw new RuntimeError(
-              'BUDGET_EXCEEDED',
-              'The generated file limit was reached. Remove earlier files or publish fewer outputs.',
-            );
+          this.checkArtifactCapacity(request.requestId, bytes.length);
           const extension = path.extname(input.filename).toLowerCase();
           const textual = /\.(txt|md|csv|tsv|json|html|py|js|ts|sh|css|xml|yaml|yml|sql)$/i.test(
             extension,
@@ -734,6 +740,13 @@ Skills: ${[...references, ...inline].join(', ') || 'none'}`,
         'This file does not belong to the authorized conversation.',
       );
     return this.assets.get(id);
+  }
+
+  private async getWorkbook(conversation: string, id: string) {
+    const file = await this.getScoped(conversation, id);
+    if (file.asset.mimeType !== documentFormats['.xlsx'] || file.bytes.length > executionLimits.assetBytes)
+      throw new RuntimeError('INVALID_ARGUMENT', 'Choose an authorized .xlsx workbook up to 20 MB.');
+    return file;
   }
 
   private async approveUpload(
@@ -1323,6 +1336,15 @@ ${files
         'available',
         provenance,
       );
+  }
+
+  private checkArtifactCapacity(request: string, bytes: number) {
+    const counts = this.store.db.prepare(`
+      SELECT COALESCE(SUM(CASE WHEN request = ? THEN 1 ELSE 0 END), 0) AS per_turn,
+        COALESCE(SUM(size), 0) AS total FROM artifacts WHERE state = 'available'
+    `).get(request);
+    if (Number(counts?.per_turn) >= 4 || Number(counts?.total) + bytes > 512_000_000)
+      throw new RuntimeError('BUDGET_EXCEEDED', 'The generated file limit was reached. Remove earlier files or publish fewer outputs.');
   }
 
   async computerInput(conversation: string, assetId: string) {

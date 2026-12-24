@@ -34,8 +34,8 @@ it('reconciles a dispatch across restart, fences old generations and retains bud
     version: 1,
     userMessageId: 'user',
     state: 'waiting_for_tool',
-    elapsedMs: 5000,
-    iteration: 2,
+    elapsedMs: defaultLoopLimits.activeMs + 5000,
+    iteration: defaultLoopLimits.iterations,
     stagnant: 0,
     limits: defaultLoopLimits,
     budget: {
@@ -43,7 +43,7 @@ it('reconciles a dispatch across restart, fences old generations and retains bud
       inputReserved: 300,
       outputReserved: 100,
       cost: 53,
-      providerRequests: 2,
+      providerRequests: defaultLoopLimits.iterations,
       responseContinuations: 0,
       controlCalls: 0,
       nativeToolCalls: 0,
@@ -60,7 +60,12 @@ it('reconciles a dispatch across restart, fences old generations and retains bud
     memoryContent: false,
     pendingProviderWork: false,
     steering: ['Continue with the first result.'],
-    receipts: [],
+    receipts: [
+      { id: 'earlier-effect', operation: 'browser.click', state: 'uncertain' },
+      ...Array.from({ length: 47 }, (_, index) => ({
+        id: `read-${index}`, operation: 'browser.inspect', state: 'completed' as const,
+      })),
+    ],
   };
   const request = {
     ...scope,
@@ -104,9 +109,13 @@ it('reconciles a dispatch across restart, fences old generations and retains bud
       generation: 2,
       recovery: {
         budget: checkpoint.budget,
-        receipts: [{ id: 'step', operation: 'browser.browser_submit', state: 'uncertain' }],
+        receipts: expect.arrayContaining([
+          { id: 'step', operation: 'browser.browser_submit', state: 'uncertain' },
+          { id: 'earlier-effect', operation: 'browser.click', state: 'uncertain' },
+        ]),
       },
     });
+    expect(resumed.recovery?.receipts).toHaveLength(48);
     expect(await recovery.save(request, signal)).toBe(false);
     expect(store.settleDispatch('conv', 'assistant', 'first', effect, 'completed')).toBe(false);
     expect(store.reserveDispatch('conv', 'assistant', 'second', effect)).toBe(false);

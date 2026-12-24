@@ -96,6 +96,22 @@ export const runtimeOperations = {
     fileId: id,
     offset: z.number().int().min(0).max(executionLimits.indexedCharacters).optional(),
   }),
+  'files.inspect_workbook': z.strictObject({
+    fileId: id,
+    sheet: z.string().min(1).max(31).optional(),
+    startRow: z.number().int().min(1).max(1_048_576).optional(),
+    startColumn: z.number().int().min(1).max(16_384).optional(),
+    cell: z.string().regex(/^[A-Z]{1,3}[1-9][0-9]{0,6}$/).optional(),
+  }),
+  'files.edit_workbook': z.strictObject({
+    fileId: id,
+    filename: workspaceFilename.refine((name) => /\.xlsx$/i.test(name), 'Choose an .xlsx filename.'),
+    changes: z.array(z.strictObject({
+      sheet: z.string().min(1).max(31),
+      cell: z.string().regex(/^[A-Z]{1,3}[1-9][0-9]{0,6}$/),
+      value: z.union([z.string().max(2000), z.number(), z.boolean(), z.null()]),
+    })).min(1).max(100),
+  }),
   'skills.run_script': z.strictObject({
     sessionId: id,
     skill: z.strictObject({
