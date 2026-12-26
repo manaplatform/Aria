@@ -117,8 +117,10 @@ test('adds a bearer MCP server in Settings and combines its tool with native cal
     await page.getByRole('button', { name: 'Open settings', exact: true }).click();
     await navigation.getByRole('button', { name: 'About Aria', exact: true }).click();
     const version = await app.evaluate(({ app: electronApp }) => electronApp.getVersion());
-    const rootVersion = JSON.parse(await readFile(path.resolve(__dirname, '../../..', 'package.json'), 'utf8')).version;
-    expect(version).toBe(rootVersion);
+    // Electron reads the workspace manifest for unpackaged launches. Packaging supplies the root version.
+    const manifest = path.resolve(__dirname, executablePath ? '../../..' : '..', 'package.json');
+    const expectedVersion = JSON.parse(await readFile(manifest, 'utf8')).version;
+    expect(version).toBe(expectedVersion);
     await expect(page.getByText(`Version ${version}`, { exact: false })).toBeVisible();
   } finally {
     await app.close();

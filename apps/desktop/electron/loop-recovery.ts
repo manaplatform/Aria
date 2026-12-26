@@ -2,6 +2,7 @@ import {
   executionTerminalStates,
   loopCheckpointBytes,
   loopCheckpointSchema,
+  selectLoopReceipts,
   type CapabilityHostRequest,
   type ExecutionSnapshot,
   type LoopRecoveryRequest,
@@ -79,13 +80,6 @@ export class LoopRecovery {
       !authorize()
     )
       throw new Error('The execution scope changed during recovery.');
-    if (
-      prior.elapsedMs >= prior.limits.activeMs ||
-      prior.budget.providerRequests >= prior.limits.iterations
-    )
-      throw new Error(
-        'This execution reached its resource limit. Review the verified results in its activity.',
-      );
     const receipts = this.store.claimLoop(
       conversationId,
       assistantMessageId,
@@ -108,7 +102,7 @@ export class LoopRecovery {
       reconciled.set(receipt.id, { ...receipt, operation: previous?.operation ?? receipt.operation,
         state, evidenceIds: previous?.evidenceIds });
     }
-    const recent = [...reconciled.values()].slice(-48).map((receipt) => ({
+    const recent = selectLoopReceipts(reconciled.values()).map((receipt) => ({
       ...receipt, state: receipt.state === 'pending' ? 'uncertain' as const : receipt.state,
     }));
     const evidenceIds = new Set(recent.flatMap((receipt) => receipt.evidenceIds ?? []));

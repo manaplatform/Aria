@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { app, BrowserWindow } from 'electron';
-import { evidenceSchema } from '@aria/shared';
+import { evidenceSchema, executionLimits, type RuntimeArgs } from '@aria/shared';
 import { z } from 'zod';
 import { textPassages, type Extract } from './knowledge';
 import { RuntimeError } from './store';
@@ -21,17 +21,12 @@ const resultSchema = z.union([
 ]);
 let queue = Promise.resolve();
 
-export const extractDocument: Extract = (asset, bytes, signal) => {
-  const extension = path.extname(asset.name).toLowerCase();
-  if (asset.mimeType === 'text/plain' && extension !== '.html')
-    return Promise.resolve(textPassages(bytes));
-  if (!['.pdf', '.xlsx', '.docx', '.pptx', '.html'].includes(extension))
-    return Promise.reject(
-      new RuntimeError(
-        'CAPABILITY_UNAVAILABLE',
-        'Text extraction is unavailable for this file format.',
-      ),
-    );
+function runDocumentJob(
+  method: 'extractDocument' | 'inspectWorkbook' | 'editWorkbook',
+  bytes: Buffer,
+  input: unknown,
+  signal: AbortSignal,
+): Promise<unknown> {
   const operation = queue.then(async () => {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(16_000)]);
     deadline.throwIfAborted();
@@ -70,14 +65,13 @@ export const extractDocument: Extract = (asset, bytes, signal) => {
     }, 500);
     try {
       await window.loadFile(path.resolve(__dirname, '../../dist/extraction.html'));
-      const result = resultSchema.parse(
-        await web.executeJavaScript(
-          `window.extractDocument(${JSON.stringify(bytes.toString('base64'))}, ${JSON.stringify(extension)})`,
-        ),
+      const result: unknown = await web.executeJavaScript(
+        `window.${method}(${JSON.stringify(bytes.toString('base64'))}, ${JSON.stringify(input)})`,
       );
       deadline.throwIfAborted();
-      if ('error' in result) throw new RuntimeError('EXECUTION_FAILED', result.error);
-      return result.passages;
+      const error = z.strictObject({ error: z.string().max(300) }).safeParse(result);
+      if (error.success) throw new RuntimeError('EXECUTION_FAILED', error.data.error);
+      return result;
     } finally {
       clearInterval(memory);
       deadline.removeEventListener('abort', destroy);
@@ -89,4 +83,59 @@ export const extractDocument: Extract = (asset, bytes, signal) => {
     () => undefined,
   );
   return operation;
+}
+
+export const extractDocument: Extract = async (asset, bytes, signal) => {
+  const extension = path.extname(asset.name).toLowerCase();
+  if (asset.mimeType === 'text/plain' && extension !== '.html') return textPassages(bytes);
+  if (!['.pdf', '.xlsx', '.docx', '.pptx', '.html'].includes(extension))
+    throw new RuntimeError(
+      'CAPABILITY_UNAVAILABLE',
+      'Text extraction is unavailable for this file format.',
+    );
+  const result = resultSchema.parse(
+    await runDocumentJob('extractDocument', bytes, extension, signal),
+  );
+  if ('error' in result) throw new RuntimeError('EXECUTION_FAILED', result.error);
+  return result.passages;
 };
+
+const workbookInspection = z.strictObject({
+  data: z.union([
+    z.strictObject({ sheets: z.array(z.string().max(31)).max(200) }),
+    z.strictObject({
+      sheet: z.string().max(31),
+      cells: z
+        .array(
+          z.strictObject({
+            cell: z.string().max(10),
+            value: z.string().max(2000),
+            truncated: z.literal(true).optional(),
+            formula: z.literal(true).optional(),
+          }),
+        )
+        .max(120),
+      nextRow: z.number().int().positive().optional(),
+      nextColumn: z.number().int().positive().optional(),
+    }),
+  ]),
+});
+
+export async function inspectWorkbook(
+  bytes: Buffer,
+  input: Omit<RuntimeArgs<'files.inspect_workbook'>, 'fileId'>,
+  signal: AbortSignal,
+) {
+  return workbookInspection.parse(await runDocumentJob('inspectWorkbook', bytes, input, signal));
+}
+
+export async function editWorkbook(
+  bytes: Buffer,
+  changes: RuntimeArgs<'files.edit_workbook'>['changes'],
+  signal: AbortSignal,
+) {
+  const result = z
+    .strictObject({ workbook: z.base64().max(Math.ceil(executionLimits.assetBytes / 3) * 4) })
+    .parse(await runDocumentJob('editWorkbook', bytes, changes, signal));
+  return Buffer.from(result.workbook, 'base64');
+}

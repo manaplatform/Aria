@@ -5,13 +5,13 @@ import { configure, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js';
 import { SaxesParser } from 'saxes';
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import type { DocumentEvidence } from '@aria/shared';
+import { editWorkbook, inspectWorkbook } from './workbook';
+import { officeEntries, officeXml } from './office-archive';
 
 type Location = NonNullable<DocumentEvidence['location']>;
 type Passage = { text: string; location?: Location };
 const outputLimit = 1_000_000;
 const pdfPageLimit = 300;
-const zipEntryLimit = 1500;
-const expandedZipLimit = 48_000_000;
 GlobalWorkerOptions.workerSrc = pdfWorker;
 configure({ useWebWorkers: false });
 
@@ -48,29 +48,6 @@ async function pdf(data: Uint8Array<ArrayBuffer>) {
   } finally {
     await loading.destroy();
   }
-}
-
-async function xmlEntry(entry: {
-  getData: (
-    writer: WritableStream<Uint8Array>,
-    options?: { checkSignature?: boolean },
-  ) => Promise<unknown>;
-}) {
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  await entry.getData(
-    new WritableStream<Uint8Array>({
-      write(part) {
-        size += part.length;
-        if (size > 8_000_000)
-          throw new Error('An Office XML part exceeds the decompression limit.');
-        parts.push(part.slice());
-      },
-    }),
-    { checkSignature: true },
-  );
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  return parts.map((part) => decoder.decode(part, { stream: true })).join('') + decoder.decode();
 }
 
 function parseOfficeXml(
@@ -114,31 +91,18 @@ function parseOfficeXml(
 async function office(data: Uint8Array<ArrayBuffer>, extension: string): Promise<Passage[]> {
   const zip = new ZipReader(new Uint8ArrayReader(data));
   try {
-    const entries = await zip.getEntries();
-    if (
-      entries.length > zipEntryLimit ||
-      entries.reduce((sum, entry) => sum + entry.uncompressedSize, 0) > expandedZipLimit
-    )
-      throw new Error('The Office document exceeds the archive limits.');
-    if (
-      !entries.some((entry) => entry.filename === '[Content_Types].xml') ||
-      entries.some(
-        (entry) => entry.encrypted || /vbaProject|\/embeddings\//i.test(entry.filename),
-      ) ||
-      new Set(entries.map((entry) => entry.filename)).size !== entries.length
-    )
-      throw new Error('Unsupported or invalid Office document structure.');
+    const entries = await officeEntries(zip);
     if (extension === '.xlsx') {
       const shared = entries.find((entry) => entry.filename === 'xl/sharedStrings.xml');
       const strings =
-        shared && !shared.directory ? parseOfficeXml(await xmlEntry(shared), 'shared') : [];
+        shared && !shared.directory ? parseOfficeXml(await officeXml(shared), 'shared') : [];
       const result: Passage[] = [];
       for (const entry of entries) {
         const sheet = /^xl\/worksheets\/sheet(\d+)\.xml$/.exec(entry.filename);
         if (sheet && !entry.directory) {
           const sheetId = Number(sheet[1]);
           result.push({
-            text: parseOfficeXml(await xmlEntry(entry), 'sheet', strings)
+            text: parseOfficeXml(await officeXml(entry), 'sheet', strings)
               .join('\t')
               .replace(/\t*\n\t*/g, '\n'),
             location: {
@@ -157,12 +121,12 @@ async function office(data: Uint8Array<ArrayBuffer>, extension: string): Promise
     for (const entry of entries) {
       if (entry.directory) continue;
       if (extension === '.docx' && entry.filename === 'word/document.xml')
-        result.push({ text: parseOfficeXml(await xmlEntry(entry), 'word').join('\n') });
+        result.push({ text: parseOfficeXml(await officeXml(entry), 'word').join('\n') });
       const slide = /^ppt\/slides\/slide(\d+)\.xml$/.exec(entry.filename);
       if (extension === '.pptx' && slide) {
         const slideId = Number(slide[1]);
         result.push({
-          text: parseOfficeXml(await xmlEntry(entry), 'slide').join('\n'),
+          text: parseOfficeXml(await officeXml(entry), 'slide').join('\n'),
           location: { kind: 'slide', start: slideId, end: slideId, label: `Slide part ${slideId}` },
         });
       }
@@ -193,6 +157,8 @@ Object.assign(window, {
   async embedDocuments(texts: string[]) {
     return (await import('./embeddings')).embed(texts);
   },
+  inspectWorkbook,
+  editWorkbook,
   extractDocument(base64: string, extension: string) {
     return (async () => {
       try {

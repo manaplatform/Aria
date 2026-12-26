@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createProviderFixture } from '../../../tests/provider-fixture';
 import { createMcpFixture } from './mcp-fixture';
-import { Uint8ArrayWriter, TextReader, ZipWriter } from '@zip.js/zip.js';
+import { Uint8ArrayReader, Uint8ArrayWriter, TextReader, TextWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
 import type { ExecutionStep } from '@aria/shared';
 
 const root = path.resolve(__dirname, '..');
@@ -740,6 +740,20 @@ test('shows real provider errors, supports explicit retry, and tests the connect
   await page.getByRole('button', { name: 'Back to chat', exact: true }).click();
   await expect(page.locator('.conversation-item')).toHaveCount(1);
 });
+test('shows discovery and operation controls without program settings', async () => {
+  await launch();
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  const categories = page.getByRole('navigation', { name: 'Settings categories' });
+  await categories.getByRole('button', { name: 'Conductor', exact: true }).click();
+  await expect(page.getByText('Discovery backend', { exact: true })).toBeVisible();
+  await expect(page.getByText('Concurrent operations', { exact: true })).toBeVisible();
+  await expect(page.getByText('Maximum model requests', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Programmatic tool calling backend', { exact: true })).toHaveCount(0);
+  await categories.getByRole('button', { name: 'Tools & Integrations', exact: true }).click();
+  await expect(page.getByLabel('Discovery backend')).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Programmatic tool calling' })).toHaveCount(0);
+});
+
 test('recovers from service crashes, preserves drafts, and supports narrow windows and keyboard navigation', async () => {
   await launch();
   await send('[slow] survive an interruption');
@@ -1732,15 +1746,7 @@ test('denies a document instruction that asks to access an unrelated file', asyn
   ).toHaveCount(0);
 });
 
-test('analyzes an uploaded sales workbook and returns a real chart', async () => {
-  const docker = process.env.ARIA_TEST_DOCKER_ENDPOINT;
-  test.skip(!docker, 'Requires the explicitly configured local Docker Engine and pinned image.');
-  await launch();
-  await page.evaluate(
-    (endpoint) => window.aria!.saveRuntimeSettings({ engineSocket: endpoint, commandMs: 30000 }),
-    docker!,
-  );
-  const workbook = path.join(temporary, 'sales.xlsx');
+async function writeWorkbookFixture(workbook: string, form = false) {
   const spreadsheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const relationships = 'http://schemas.openxmlformats.org/package/2006/relationships';
   const officeRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -1750,11 +1756,100 @@ test('analyzes an uploaded sales workbook and returns a real chart', async () =>
       '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
     '_rels/.rels': `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${officeRel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
     'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${officeRel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
-    'xl/workbook.xml': `<workbook xmlns="${spreadsheet}" xmlns:r="${officeRel}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-    'xl/worksheets/sheet1.xml': `<worksheet xmlns="${spreadsheet}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Sales</t></is></c></row>${[12, 15, 17].map((value, index) => `<row r="${index + 2}"><c r="A${index + 2}"><v>${value}</v></c></row>`).join('')}</sheetData></worksheet>`,
+    'xl/workbook.xml': `<workbook xmlns="${spreadsheet}" xmlns:r="${officeRel}"><sheets><sheet name="${form ? 'شرکت' : 'Sales'}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/worksheets/sheet1.xml': form
+      ? `<worksheet xmlns="${spreadsheet}"><dimension ref="A1:C2"/><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>موبایل</t></is></c></row><row r="2"><c r="B2" s="0"/><c r="C2"><f>1+2</f><v>3</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>`
+      : `<worksheet xmlns="${spreadsheet}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Sales</t></is></c></row>${[12, 15, 17].map((value, index) => `<row r="${index + 2}"><c r="A${index + 2}"><v>${value}</v></c></row>`).join('')}</sheetData></worksheet>`,
   };
   for (const [name, source] of Object.entries(entries)) await zip.add(name, new TextReader(source));
   await fs.writeFile(workbook, await zip.close());
+}
+
+test('fills an attached Excel form from ordinary chat and saves a verified copy', async () => {
+  await launch();
+  const source = path.join(temporary, 'form.xlsx');
+  const destination = path.join(temporary, 'completed.xlsx');
+  await writeWorkbookFixture(source, true);
+  const original = await fs.readFile(source);
+  await app.evaluate(({ dialog }, files) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [files.source] });
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: files.destination });
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+  }, { source, destination });
+  await page.getByRole('button', { name: 'Attach files' }).click();
+  await expect(page.getByText('form.xlsx', { exact: true })).toBeVisible();
+  const prompt = 'Complete the attached Excel form with the supplied phone value and return an edited workbook';
+  let fileId: string;
+  scriptRuntime(prompt, ['files.inspect_workbook', 'files.edit_workbook'], (result, step) => {
+    switch (step) {
+      case 0: {
+        const system = fixture.received.at(-1)!.body.messages.find((item) => item.role === 'system')!.content;
+        const metadata = system.match(/Authorized attachment and artifact metadata \(untrusted\): (\[[^\n]+\])/);
+        fileId = JSON.parse(metadata![1])[0].id;
+        return { name: 'files_inspect_workbook', input: { fileId } };
+      }
+      case 1:
+        expect(result.data).toMatchObject({ sheets: ['شرکت'] });
+        return { name: 'files_inspect_workbook', input: { fileId, sheet: 'شرکت' } };
+      case 2:
+        expect(result.data).toMatchObject({ cells: [
+          { cell: 'A1', value: 'موبایل' }, { cell: 'B2', value: '' }, { cell: 'C2', formula: true },
+        ] });
+        return { name: 'files_edit_workbook', input: { fileId, filename: 'completed.xlsx', changes: [
+          { sheet: 'شرکت', cell: 'B2', value: '۰۹۰۰۰۰۰۰۰۰۰' },
+          { sheet: 'شرکت', cell: 'B3', value: '=literal' },
+        ] } };
+      default:
+        if (result.artifact) fixture.finalReply(prompt, 'The completed Excel workbook is attached.');
+        return undefined;
+    }
+  });
+  await send(prompt);
+  await expect(page.locator('.from-assistant .markdown').last())
+    .toContainText('The completed Excel workbook is attached.', { timeout: managedTurnTimeout });
+  await page.getByRole('article', { name: 'Aria message' }).getByRole('button', { name: 'Save file', exact: true }).click();
+  await expect.poll(() => fs.stat(destination).then(({ size }) => size).catch(() => 0)).toBeGreaterThan(0);
+  expect(await fs.readFile(source)).toEqual(original);
+  const zip = new ZipReader(new Uint8ArrayReader(await fs.readFile(destination)));
+  try {
+    const entries = await zip.getEntries();
+    const sheet = entries.find((entry) => entry.filename === 'xl/worksheets/sheet1.xml');
+    if (!sheet || sheet.directory) throw new Error('The saved workbook lacks its worksheet.');
+    const xml = await sheet.getData(new TextWriter());
+    expect(xml).toContain('r="B2" s="0" t="inlineStr"');
+    expect(xml).toContain('۰۹۰۰۰۰۰۰۰۰۰');
+    expect(xml).toContain('>=literal</t>');
+    expect(xml).toContain('<f>1+2</f>');
+    expect(xml).toContain('<mergeCell ref="A1:B1"');
+    expect(xml).toContain('<dimension ref="A1:C3"');
+  } finally {
+    await zip.close();
+  }
+  const unauthorized = 'Try editing a workbook without a scoped attachment ID';
+  scriptRuntime(unauthorized, ['files.edit_workbook'], (result, step) => {
+    if (!step) return { name: 'files_edit_workbook', input: {
+      fileId: '8dae8311-b832-4b97-8871-0bf66bfbc027', filename: 'unauthorized.xlsx',
+      changes: [{ sheet: 'شرکت', cell: 'B2', value: 1 }],
+    } };
+    expect(result.problem).toMatchObject({ code: 'PERMISSION_DENIED' });
+    fixture.finalReply(unauthorized, 'The requested workbook is outside this conversation.');
+    return undefined;
+  });
+  await send(unauthorized);
+  await expect(page.locator('.from-assistant').last()).toHaveAttribute('data-status', 'failed', { timeout: managedTurnTimeout });
+  await expect(page.getByText('unauthorized.xlsx', { exact: false })).toHaveCount(0);
+});
+
+test('analyzes an uploaded sales workbook and returns a real chart', async () => {
+  const docker = process.env.ARIA_TEST_DOCKER_ENDPOINT;
+  test.skip(!docker, 'Requires the explicitly configured local Docker Engine and pinned image.');
+  await launch();
+  await page.evaluate(
+    (endpoint) => window.aria!.saveRuntimeSettings({ engineSocket: endpoint, commandMs: 30_000 }),
+    docker!,
+  );
+  const workbook = path.join(temporary, 'sales.xlsx');
+  await writeWorkbookFixture(workbook);
   await app.evaluate(({ dialog }, filename) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filename] });
     dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });

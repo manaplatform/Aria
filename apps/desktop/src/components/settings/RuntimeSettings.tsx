@@ -23,11 +23,6 @@ const nativeModes: { id: OpenAIRuntimeFeature; label: string }[] = [
 ];
 
 const loopFields: { name: keyof LoopLimits; label: string; min: number; max: number; scale?: number }[] = [
-  { name: 'iterations', label: 'Maximum model requests', min: 2, max: 48 },
-  { name: 'steps', label: 'Maximum tool attempts', min: 4, max: 32 },
-  { name: 'inputTokens', label: 'Maximum input tokens', min: 8192, max: 600_000 },
-  { name: 'outputTokens', label: 'Maximum output tokens', min: 4096, max: 65_536 },
-  { name: 'activeMs', label: 'Maximum active time (seconds)', min: 10, max: 1800, scale: 1000 },
   { name: 'concurrency', label: 'Concurrent operations', min: 1, max: 6 },
   { name: 'toolMs', label: 'Maximum tool time (seconds)', min: 1, max: 181, scale: 1000 },
   { name: 'readRetries', label: 'Retries for verified reads', min: 0, max: 4 },
@@ -398,8 +393,12 @@ export function RuntimeSettings() {
             <div className="shortcut-row">
               <p className="muted" role="status">
                 <strong>{desktopAccess.display}</strong> · {desktopAccessMessage[desktopAccess.state]}
+                {desktopAccess.keyboard && ' Aria asks before typing into a focused toolbar field or pressing Enter.'}
+                {desktopAccess.state === 'ready' && window.aria?.platform === 'darwin' &&
+                  !desktopAccess.keyboard && ' Toolbar typing requires Accessibility access for the Aria helper.'}
               </p>
-              {desktopAccess.state !== 'ready' && desktopAccess.state !== 'primary-changed' && (
+              {desktopAccess.state !== 'primary-changed' && (desktopAccess.state !== 'ready' ||
+                (window.aria?.platform === 'darwin' && !desktopAccess.keyboard)) && (
                 <Button variant="ghost" disabled={busy} onClick={() => void localDesktop('recheck')}>
                   Check permissions
                 </Button>

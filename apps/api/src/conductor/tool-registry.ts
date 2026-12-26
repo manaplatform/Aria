@@ -13,6 +13,7 @@ import {
   runtimeOperations,
   runtimeResultSchema,
   type RuntimeOperation,
+  type ComputerEnvironment,
   type ComputerImage,
   type ComputerProviderCall,
   modelRefSchema,
@@ -135,8 +136,9 @@ export interface ToolContext {
     blocked: ReadonlySet<string>;
   };
   hostedProgramsBlocked?: boolean;
+  localComputerOnly?: true;
   native?: OpenAIRuntime;
-  computer?: { sessionId: string; mode: 'aria' | 'openai-responses'; observationId?: string };
+  computer?: { sessionId: string; environment: ComputerEnvironment; mode: 'aria' | 'openai-responses'; observationId?: string };
   computerCall?: ComputerProviderCall;
   runtime?: { requestId: string; conversationId: string; assistantMessageId: string };
   runProgram?: (input: ProgramRequest, stepId: string, signal: AbortSignal) => Promise<StepValue>;
@@ -252,22 +254,22 @@ const runtimeDescriptions: Record<RuntimeOperation, readonly [string, string, To
   'weather.compare': ['Compare weather', 'Compare structured weather forecasts for multiple locations.', 'read'],
   'computer.inspect': [
     'Inspect computer environments',
-    'Report the verified Computer Use environments and their limits.',
+    'Report available Computer Use environments, supported modes and actions, and the verified image transports for the current primary.',
     'read',
   ],
   'computer.open': [
     'Open computer session',
-    'Select an available environment and protocol. For the managed browser, use the tab ID returned by browser_open. The managed visual browser suspends network requests to protect external state.',
+    'Select a supported environment and mode from computer.inspect. For local-desktop, use mode "aria". Set localOnly to true when the user requires local desktop control and excludes alternative tools. Copy sessionId into subsequent calls. For the managed browser, use the tab ID returned by browser_open.',
     'local',
   ],
   'computer.observe': [
     'Observe computer',
-    'Read visible controls or capture an authorized screenshot from this session. Image transport requires a verified primary.',
+    'Read the current interface or capture an authorized screenshot. Use structured for an installed app launch and image for local mouse input. Copy the returned observation.id into computer.act. Image transport requires a verified primary.',
     'read',
   ],
   'computer.act': [
     'Interact with computer',
-    'Use the latest observation and the allowed actions for this session. If a local macOS display offers open_application, use it to open an installed app by exact name (for example Termius) or bundle identifier. Use a structured observation for app launches. Local mouse actions require the latest approved image observation. Use screenshot pixels for positions and drag paths, without keyboard modifiers. Check per-action results and observed state before claiming success.',
+    'Send only actions listed for this session. Copy observation.id and observation.sessionId from the latest result. Use a structured observation to launch an installed app by exact name or bundle ID. Local mouse and keyboard input require an approved image. Use screenshot pixels for pointer actions. When the image reports a focused keyboard target, submit type or a single Enter in a separate call. For visual workflows, set screenshot to true on each action to observe the result and continue in the same session.',
     'local',
   ],
   'computer.close': [
@@ -340,6 +342,16 @@ const runtimeDescriptions: Record<RuntimeOperation, readonly [string, string, To
     'Read text or a bounded document excerpt from an authorized attachment. Use File Search for targeted evidence across larger files.',
     'read',
   ],
+  'files.inspect_workbook': [
+    'Inspect Excel workbook',
+    'List worksheets in an authorized .xlsx attachment or read cell addresses and values on a named sheet. Use nextRow and nextColumn to inspect further cells. For a longer value, request its exact cell address.',
+    'read',
+  ],
+  'files.edit_workbook': [
+    'Edit Excel workbook',
+    'Save a downloadable copy of an authorized .xlsx workbook after updating exact cells. Inspect the workbook first when destinations are unknown. Use text for IDs, phone numbers, and identifiers with leading zeros. Supply only supported values from the user or verified evidence. The source workbook is kept intact.',
+    'local',
+  ],
   'skills.run_script': [
     'Run skill script',
     'Run a reviewed script by its exact skill version and script ID inside an authorized workspace.',
@@ -408,6 +420,10 @@ const localToolsForPrivateMemory = new Set([
   'knowledge.list', 'knowledge.search',
   'workspace.list_projects', 'workspace.repo_info', 'workspace.list_files',
   'workspace.search_files', 'workspace.read_file',
+]);
+
+const localComputerTools = new Set([
+  'computer.inspect', 'computer.open', 'computer.observe', 'computer.act', 'computer.close',
 ]);
 
 const descriptorTags: Record<string, string[]> = {
@@ -732,6 +748,8 @@ export class ToolRegistry {
       z.ZodType<Record<string, unknown>>,
     ][]) {
       const [name, description, effect] = runtimeDescriptions[operation];
+      const workbook = operation === 'files.inspect_workbook' || operation === 'files.edit_workbook';
+      const publishesFile = operation === 'artifacts.publish' || operation === 'files.edit_workbook';
       const program: ToolDescriptor['program'] =
         operation === 'knowledge.search' || operation === 'files.read_document'
           ? {
@@ -778,24 +796,27 @@ export class ToolRegistry {
         name,
         description,
         input: schema,
-        output: operation === 'artifacts.publish' ? 'file' : 'data',
+        output: publishesFile ? 'file' : 'data',
         capability: operation,
         effect,
         dependency: 'local',
         permission: operation.startsWith('memory.') ? 'Active memory scope and trusted desktop approval' : operation.startsWith('weather.') || operation.startsWith('location.') ? 'Weather settings and authorized desktop conversation; device location requires explicit permission.' : 'Authorized desktop conversation runtime',
         timeoutMs: executionLimits.operationMs + 1000,
         parallelRead: operation.startsWith('weather.') || operation === 'location.search' || operation.startsWith('workspace.') || (operation.startsWith('memory.') && effect === 'read') ||
-          operation === 'knowledge.list' || operation === 'knowledge.search' || operation === 'files.read_document',
+          operation === 'knowledge.list' || operation === 'knowledge.search' || operation === 'files.read_document' ||
+          operation === 'files.inspect_workbook',
         repeatable: operation.startsWith('weather.') || operation.startsWith('location.') || operation === 'computer.observe' || operation === 'computer.act' ||
           operation.startsWith('workspace.') ||
+          operation === 'files.inspect_workbook' ||
           (operation.startsWith('memory.') && effect === 'read'),
         ...(program && { program, programmaticEligible: true, modes: ['direct', 'programmatic'] }),
-        artifacts: operation === 'artifacts.publish' || operation === 'computer.transfer',
+        artifacts: publishesFile || operation === 'computer.transfer',
         citations: operation === 'knowledge.search',
         available: (context) =>
           Boolean(
             context.runtime &&
             this.host.current.desktopRuntime &&
+            (!workbook || !context.proactive) &&
             (!(operation.startsWith('weather.') || operation.startsWith('location.')) || !context.privateContent && !context.memoryPrivate && !context.memoryBlocked && !context.connectorPrivate && !context.proactive) &&
             (!operation.startsWith('workspace.') || this.host.current.workspacesCount !== 0) &&
             (!operation.startsWith('computer.') ||
@@ -822,8 +843,17 @@ export class ToolRegistry {
           if (operation === 'shell.open' && input.backend === 'local' &&
               (this.host.current.localShell !== true || programId || context.proactive))
             throw new ToolError('CAPABILITY_UNAVAILABLE', 'Local Shell is available in foreground chat on macOS and Linux.');
+          if (context.localComputerOnly && (operation === 'computer.observe' || operation === 'computer.act') &&
+              (context.computer?.environment !== 'local-desktop' || context.computer.sessionId !== input.sessionId))
+            throw new ToolError('PERMISSION_DENIED', 'Open or resume the local desktop session for this turn and copy its sessionId.');
           if (operation === 'computer.open') {
             const args = computerOperations[operation].parse(input);
+            if ((args.localOnly || context.localComputerOnly) && args.environment !== 'local-desktop')
+              throw new ToolError('PERMISSION_DENIED', 'This turn requires the local desktop environment.');
+            if (args.localOnly) {
+              context.localComputerOnly = true;
+              await context.execution?.recordBudget();
+            }
             if (
               (args.environment === 'managed-browser' && !this.host.current.computerBrowser) ||
               (args.environment === 'virtual-desktop' && !this.host.current.computerVirtual) ||
@@ -836,7 +866,7 @@ export class ToolRegistry {
             if (args.environment === 'local-desktop' && args.mode !== 'aria')
               throw new ToolError(
                 'CAPABILITY_UNAVAILABLE',
-                'The scoped local driver requires Aria semantic actions.',
+                'For local-desktop, open the session with mode "aria".',
               );
             if (
               args.mode === 'openai-responses' &&
@@ -938,6 +968,7 @@ export class ToolRegistry {
               'shell.fetch',
               'knowledge.search',
               'files.read_document',
+              'files.inspect_workbook',
               'skills.run_script',
               'workspace.search_files',
               'workspace.read_file',
@@ -972,11 +1003,22 @@ export class ToolRegistry {
             signal,
             (event) => { if (event === 'approval') approval(); },
           );
+          if (operation === 'computer.inspect') {
+            const verified = this.host.current.nativeRuntime;
+            return {
+              ...value,
+              data: {
+                ...data,
+                ariaImageVerified: verified?.includes('computer-image') === true,
+                openAIResponsesVerified: verified?.includes('computer') === true,
+              },
+            };
+          }
           if (operation.startsWith('memory.') && value.privateContent) context.memoryPrivate = true;
           if (operation === 'computer.open') {
-            const mode = computerOperations[operation].parse(input).mode;
+            const { mode, environment } = computerOperations[operation].parse(input);
             const sessionId = z.string().uuid().parse(data?.sessionId);
-            context.computer = { sessionId, mode };
+            context.computer = { sessionId, environment, mode };
           }
           if (operation === 'computer.close' && context.computer?.sessionId === input.sessionId)
             context.computer = undefined;
@@ -1308,6 +1350,8 @@ export class ToolRegistry {
     settingsRegistry?: Registry,
   ): string | undefined {
     const policy = this.host.current;
+    if (context?.localComputerOnly && !localComputerTools.has(descriptor.id))
+      return 'This turn is scoped to local desktop observation and input.';
     if (!descriptor.mcp && this.entries.get(descriptor.id) !== descriptor)
       return 'This tool definition changed. Discover the current version.';
     if (policy.disabled.includes(descriptor.id)) return 'Disabled in Tools settings.';

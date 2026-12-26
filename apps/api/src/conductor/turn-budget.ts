@@ -4,7 +4,7 @@ import {
   defaultLoopLimits,
   modelOutputLimit,
   type LoopBudget,
-  type LoopLimits,
+  type LoopExecutionLimits,
   type MemoryContextHint,
 } from '@aria/shared';
 import type { ResolvedModel } from '../providers/model-registry.service';
@@ -45,7 +45,7 @@ export class TurnBudget {
 
   constructor(
     readonly spendingLimit?: number,
-    private readonly limits: LoopLimits = defaultLoopLimits,
+    private readonly limits: LoopExecutionLimits = defaultLoopLimits,
     prior?: LoopBudget,
   ) {
     if (!prior) return;
@@ -74,14 +74,15 @@ export class TurnBudget {
     };
   }
 
-  get remainingSteps() { return Math.max(0, this.limits.steps - this.steps); }
-  get remainingRequests() { return Math.max(0, this.limits.iterations - this.providerRequests); }
+  get remainingSteps() { return Math.max(0, (this.limits.steps ?? Infinity) - this.steps); }
+  get remainingRequests() { return Math.max(0, (this.limits.iterations ?? Infinity) - this.providerRequests); }
   get accountedCostUsdMicros() { return this.spendingLimit === undefined ? undefined : this.cost; }
   remaining() {
     return {
-      steps: this.remainingSteps, modelRequests: this.remainingRequests,
-      inputTokens: Math.max(0, this.limits.inputTokens - this.inputReserved),
-      outputTokens: Math.max(0, this.limits.outputTokens - this.outputReserved),
+      ...(this.limits.steps !== null && { steps: this.remainingSteps }),
+      ...(this.limits.iterations !== null && { modelRequests: this.remainingRequests }),
+      ...(this.limits.inputTokens !== null && { inputTokens: Math.max(0, this.limits.inputTokens - this.inputReserved) }),
+      ...(this.limits.outputTokens !== null && { outputTokens: Math.max(0, this.limits.outputTokens - this.outputReserved) }),
       ...(this.spendingLimit !== undefined && { usdMicros: Math.max(0, this.spendingLimit - this.cost) }),
     };
   }
@@ -92,7 +93,8 @@ export class TurnBudget {
   }
 
   control() {
-    if (this.controlCalls >= conductorLimits.controlCalls) exceeds('discovery and skill');
+    if (this.limits.iterations !== null && this.controlCalls >= conductorLimits.controlCalls)
+      exceeds('discovery and skill');
     this.controlCalls++;
   }
 
@@ -190,6 +192,23 @@ export class TurnBudget {
         input = encodedSize([messages, system, schemas]);
       }
     }
+    if (input > ceiling && !continuation && this.limits.iterations === null) {
+      // Keep user instructions and the latest exchange. Retire complete older tool exchanges together.
+      const latestResult = [...messages].reverse().find((message) => message.role === 'tool');
+      for (let index = historicalMessages + 1; input > ceiling && index < messages.length - 2;) {
+        const assistant = messages[index];
+        const result = messages[index + 1];
+        if (result === latestResult) break;
+        if (assistant.role !== 'assistant' || result.role !== 'tool' ||
+            !Array.isArray(assistant.content) ||
+            assistant.content.some((part) => part.type === 'tool-call' && part.providerExecuted)) {
+          index++;
+          continue;
+        }
+        messages.splice(index, 2);
+        input = encodedSize([messages, system, schemas]);
+      }
+    }
     if (input > ceiling) exceeds('model context');
     let inputMessages = messages;
     const contextSections: string[] = [];
@@ -237,8 +256,8 @@ export class TurnBudget {
     if (input + output > (model.contextTokens ?? conductorLimits.contextTokens))
       exceeds('model context');
     if (!this.remainingRequests) exceeds('model request');
-    if (this.inputReserved + input > this.limits.inputTokens) exceeds('input token');
-    if (this.outputReserved + output > this.limits.outputTokens) exceeds('output token');
+    if (this.inputReserved + input > (this.limits.inputTokens ?? Infinity)) exceeds('input token');
+    if (this.outputReserved + output > (this.limits.outputTokens ?? Infinity)) exceeds('output token');
     const pricing = textOnly ? model.textPricing : undefined;
     const priceFor = (inputTokens: number, outputTokens: number) => pricing
       ? Math.ceil(inputTokens * pricing.input / 1_000_000 + outputTokens * pricing.output / 1_000_000)
@@ -263,8 +282,8 @@ export class TurnBudget {
       if (actualOutput !== undefined) this.outputTokens = (this.outputTokens ?? 0) + actualOutput;
       if (this.spendingLimit !== undefined)
         this.cost += priceFor(actualInput ?? input, actualOutput ?? output) - price;
-      if (this.inputReserved > this.limits.inputTokens) exceeds('input token');
-      if (this.outputReserved > this.limits.outputTokens) exceeds('output token');
+      if (this.inputReserved > (this.limits.inputTokens ?? Infinity)) exceeds('input token');
+      if (this.outputReserved > (this.limits.outputTokens ?? Infinity)) exceeds('output token');
       if (this.spendingLimit !== undefined && this.cost > this.spendingLimit) exceeds('spending');
     };
   }

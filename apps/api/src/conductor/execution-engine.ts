@@ -500,6 +500,8 @@ export class ExecutionEngine {
         .digest('hex');
       const researchRetry = Boolean(descriptor.preflight && descriptor.effect !== 'consequential' &&
         (descriptor.effect === 'read' || descriptor.budget === 'navigations'));
+      const freshObservation = !program && descriptor.id === 'computer.observe' &&
+        this.context.computer?.environment === 'local-desktop';
       const verifiedReadRetry =
         researchRetry || (descriptor.effect === 'read' &&
         descriptor.program?.retry === 'verified-read' &&
@@ -525,7 +527,8 @@ export class ExecutionEngine {
         if (
           previousAttempt &&
           (!eligible || (researchRetry && (!retryOf || (!observation && afterMs !== 0)))) &&
-          !(researchRetry && descriptor.repeatable && this.results.get(previousAttempt.id)?.status === 'completed' && !retryOf)
+          !((researchRetry || freshObservation) && descriptor.repeatable &&
+            this.results.get(previousAttempt.id)?.status === 'completed' && !retryOf)
         ) {
           retryOffer = offer;
           throw new ToolError('DUPLICATE_DISPATCH', offer
@@ -741,7 +744,11 @@ export class ExecutionEngine {
             computerOutcomes.data?.some(({ status }) => status === 'submitted')) {
           this.unverified.set(id, { target, ordinal: ++this.ordinal });
           this.verificationUpdates.set(id, () => activity('completed', result, true));
-        } else if (['browser.browser_get_page', 'browser.browser_extract', 'browser.browser_wait', 'computer.observe'].includes(descriptor.id)) {
+        }
+        const actionImage = result.computerImage?.observation;
+        if (['browser.browser_get_page', 'browser.browser_extract', 'browser.browser_wait', 'computer.observe'].includes(descriptor.id) ||
+            (descriptor.id === 'computer.act' && actionImage?.sessionId === target &&
+              actionImage.id !== step.args?.observationId)) {
           this.observations.set(id, { target, ordinal: ++this.ordinal });
         }
       }

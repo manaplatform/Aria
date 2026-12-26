@@ -2,6 +2,8 @@
 
 Conductor discovers Computer Use in ordinary desktop chat. The primary explicitly selects an environment and protocol. Use **Settings → Web & Browser** to enable the Aria AI browser. Use **Settings → Tools** to verify OpenAI Computer Use or typed image results for the configured primary. The two probes send synthetic images and verify their continuation separately.
 
+For ordinary public website work, Aria can open a supplied domain in its isolated browser or retrieve static pages through Web Fetch. When the user requires visual control of the system browser and excludes other routes, Conductor opens the local desktop in Aria mode with `localOnly: true`. That turn can discover, open, observe, operate, and close local sessions. Its checkpoint carries the restriction into recovery.
+
 ## Environments
 
 - **Managed browser.** Open an authorized public page with Browser and attach its AI tab to Computer Use. Visual interaction quarantines the tab’s network. Use structured Browser tools for supported online form submission, or navigate the Computer Use session to a fresh, independently validated public page. Ordinary web research and Personal tabs retain their existing policies. Public downloads require an observed direct HTTPS link. The upload broker supports observed same-origin single-file multipart forms with an explicit file and destination approval. Forms with session credentials, other fields, or unsupported behavior remain user-controlled.
@@ -21,13 +23,21 @@ docker image inspect aria-virtual-desktop --format '{{.Id}}'
 
 Electron main owns each foreground lease. Switching conversations, taking control, and stopping input invalidate earlier observation references. Provider action batches pass the same checks and approval prompts as Aria calls. The API forwards authorized observations only to the current primary. Browser and virtual desktop action records distinguish submitted input from verified results. An interrupted attempt can be uncertain even when the provider finished generating its tool call.
 
+Use `sessionId` from `computer.open` for the whole workflow and pass the latest `observation.id` as `observationId`. Use a structured observation for an app launch and an approved image for visual input. Set `screenshot: true` on actions to observe the effect and get a fresh observation ID. If a reference is stale, use `computer.observe` again in the same session. Repeating a successful local observation takes a fresh capture and uses another tool attempt. Use `computer.inspect` to locate a session whose ID is missing.
+
+For local desktop turns, Conductor sends the latest image and recent action details to the primary. Older desktop exchanges retain short progress notes, step IDs, and outcomes for completion verification. The primary records visible findings before scrolling past them or leaving a page. Conductor keeps full activity and dispatch receipts for the turn. The default foreground budget allows 28 model requests and 24 tool attempts and uses any limits set explicitly in Conductor settings.
+
 Local mouse actions support movement, left/right/middle-click, double-click, left-button drag, and horizontal or vertical scrolling. Positions use screenshot pixels. Aria checks the current display identity, geometry, and the area around each target before input. The native helpers check OS permissions and keep each gesture within the selected display. A cursor move can be confirmed by the OS. Check a fresh screenshot for the visible effect of a click, drag, or scroll. The Windows driver uses standard desktop privileges, so secure desktops and apps that block injected mouse input remain user-controlled.
+
+On macOS, click an editable native toolbar field such as Safari’s address field, then take a fresh image. If the image result reports a keyboard target, send single-line text or one Enter key per action. Aria shows the application and exact input in a one-use approval. The helper rechecks the focused app, window, field, display, value, and selection before sending input to that application. Secure input and webpage fields stay user-controlled. Check the next image for the typed address or loaded page before continuing with clicks and scrolls. For a manual smoke test, use a fresh Safari window, an approved display, and a harmless site you supply in the prompt. Verify that changing focus after the approval prevents the pending input.
 
 On macOS, ask in chat to open an installed app, such as “Open Termius.” Aria uses a structured observation of the approved full display and resolves the exact app name or bundle identifier in a standard Applications folder or its Utilities subfolder. The approval dialog shows the resolved app path and bundle identifier. Each new app launch requires approval, even with ongoing display access. The built-in system Messages shortcut follows the existing display grant. Aria passes the approved bundle to macOS and reports success when macOS confirms that the same app is running. The launch action accepts an app name or bundle identifier only.
 
 The SQLite runtime schema stores the ongoing grant separately from session ownership, approval decisions, and artifact provenance. Local sessions start with new observations after a restart, chat switch, or device reconnection. Frames are bounded and transient. Browser restore opens a fresh profile. Virtual desktop restore requires the same authorized container and matching isolation settings. Published downloads and outputs use the existing artifact store and retention policy.
 
 ## Verification
+
+The API regression in `active-intelligence.test.ts` exercises a long three-article turn through chat with a scripted model and local desktop fixture. It checks repeated screenshots, observation ownership, retained findings, and completion with no API or internal browser calls to the site.
 
 On an interactive macOS desktop, run `pnpm --filter @aria/desktop exec cross-env ARIA_TEST_APP_LAUNCH=1 pnpm test:electron --grep "opens an approved installed app"` after building. The test supplies a synthetic display capture and uses the real native helper to open Calculator from chat.
 

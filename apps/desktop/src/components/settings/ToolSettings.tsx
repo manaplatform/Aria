@@ -5,7 +5,6 @@ import { desktop, errorMessage } from '../../services/desktop';
 import { Button } from '../ui';
 import { KnowledgeSettings } from './KnowledgeSettings';
 import { RuntimeSettings } from './RuntimeSettings';
-import { ProgramSettings } from './ProgramSettings';
 
 export function ToolSettings({ includeRuntime = true }: { includeRuntime?: boolean }) {
   const [settings, setSettings] = useState<Settings>();
@@ -51,7 +50,6 @@ export function ToolSettings({ includeRuntime = true }: { includeRuntime?: boole
         {!settings && !error && <p className="muted">Loading tools and skills…</p>}
         {settings && (
           <>
-            <ProgramSettings settings={settings} onSaved={setSettings} />
             <div className="shortcut-row">
               <label htmlFor="tool-discovery">Discovery backend</label>
               <select

@@ -5,6 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import {
   browserRequestSchema,
   capabilityHostRequest,
+  defaultLoopLimits,
   defaultToolPolicy,
   defaultWebPolicy,
   type ChatEvent,
@@ -51,6 +52,8 @@ afterEach(async () => {
 
 function installRuntime(options?: {
   aiBrowser?: boolean;
+  loop?: typeof defaultLoopLimits;
+  computerPolicy?: Pick<typeof defaultToolPolicy, 'computerLocal' | 'nativeRuntime'>;
   memoryEnabled?: boolean;
   workspacesCount?: number;
   onBrowser?: (req: ReturnType<typeof browserRequestSchema.parse>) => unknown;
@@ -100,6 +103,8 @@ function installRuntime(options?: {
   app.get(CapabilityHost).install(
     {
       ...defaultToolPolicy,
+      ...options?.computerPolicy,
+      loop: options?.loop,
       desktopRuntime: true,
       workspacesCount: options?.workspacesCount ?? 1,
       connectors: [
@@ -453,7 +458,8 @@ it('evaluates deterministic calculations cleanly without a shell', async () => {
 it('recovers via model-driven strategy adjustment when a read tool fails', async () => {
   const tabId = randomUUID();
   const documentId = randomUUID();
-  const { browserOps } = installRuntime({
+  const { browserOps, dispatchedRuntime } = installRuntime({
+    computerPolicy: { computerLocal: true, nativeRuntime: ['computer-image'] },
     onBrowser(req) {
       if (req.op === 'web_fetch') {
         throw { code: 'EXECUTION_FAILED', message: 'Static fetch blocked with HTTP 403.' };
@@ -520,11 +526,161 @@ it('recovers via model-driven strategy adjustment when a read tool fails', async
   fixture.finalReply(prompt, 'Recovered via browser: Verified dynamic content.');
 
   const res = await runChat([{ role: 'user', content: prompt }]);
+  expect(fixture.received[0].body.messages[0].content).toContain('discover web.web_fetch or browser.browser_open');
+  expect(fixture.received[0].body.messages[0].content).toContain('environment local-desktop, mode aria, and localOnly true');
+  expect(dispatchedRuntime).toEqual([]);
   expect(browserOps).toEqual(['web_fetch', 'browser_open', 'browser_get_page', 'browser_extract']);
   expect(
     res.events.at(-1),
     JSON.stringify(res.events.filter((e) => e.type !== 'delta')),
   ).toMatchObject({ type: 'completed', partial: false });
+});
+
+it('reports verified computer transports and rejects an unsupported local mode before dispatch', async () => {
+  const { dispatchedRuntime } = installRuntime({
+    computerPolicy: { computerLocal: true, nativeRuntime: ['computer-image'] },
+    onRuntime: () => ({ data: { environments: [{
+      environment: 'local-desktop', available: true, supportedModes: ['aria'], actions: ['screenshot'],
+    }] } }),
+  });
+  const prompt = 'Check the selected display and try opening it in provider-native mode.';
+  const ids = ['computer.inspect', 'computer.open'];
+  fixture.queueTool(prompt, 'find_capabilities', { query: '', ids });
+  fixture.queueTool(prompt, 'load_capabilities', { ids });
+  fixture.queueTool(prompt, 'computer_inspect', {});
+  let inspected: unknown;
+  let rejected: unknown;
+  fixture.onToolResult(prompt, (value) => {
+    const result = value as { data?: { environments?: unknown }; problem?: unknown };
+    if (result.data?.environments) {
+      inspected = result.data;
+      return { name: 'computer_open', input: { environment: 'local-desktop', mode: 'openai-responses' } };
+    }
+    if (result.problem) rejected = result.problem;
+    return undefined;
+  });
+  fixture.finalReply(prompt, 'The local display uses Aria mode.');
+
+  await runChat([{ role: 'user', content: prompt }]);
+  expect(inspected).toMatchObject({
+    environments: [{ environment: 'local-desktop', supportedModes: ['aria'] }],
+    ariaImageVerified: true,
+    openAIResponsesVerified: false,
+  });
+  expect(rejected).toMatchObject({
+    code: 'CAPABILITY_UNAVAILABLE', message: 'For local-desktop, open the session with mode "aria".',
+  });
+  expect(dispatchedRuntime).toEqual(['computer.inspect']);
+});
+
+it('reads three articles with repeated local screenshots and finishes within the model context', async () => {
+  const sessionId = randomUUID();
+  const revision = randomUUID();
+  let observationId = randomUUID();
+  const performed: string[] = [];
+  const { dispatchedRuntime, browserOps, checkpoints } = installRuntime({
+    computerPolicy: { computerLocal: true, nativeRuntime: ['computer-image'] },
+    onRuntime(req) {
+      if (req.operation === 'computer.open') return { data: { sessionId } };
+      if (req.operation === 'computer.observe' || req.operation === 'computer.act') {
+        if (req.input.sessionId !== sessionId) throw { code: 'INVALID_ARGUMENT', message: 'Wrong session.' };
+        if (req.operation === 'computer.act') {
+          if (req.input.observationId !== observationId) throw { code: 'INVALID_ARGUMENT', message: 'Wrong observation.' };
+          performed.push((req.input.actions as { type: string }[])[0].type);
+        }
+        observationId = randomUUID();
+        const image = req.operation === 'computer.act' ? req.input.screenshot === true : req.input.format === 'image';
+        const observation = {
+          id: observationId, sessionId, targetId: sessionId, revision,
+          at: Date.now(), environment: 'local-desktop', width: 64, height: 64,
+          devicePixelRatio: 1, ...(image && { screenshot: { width: 64, height: 64 } }),
+        };
+        const action = req.operation === 'computer.act' ? performed.at(-1) : undefined;
+        return {
+          data: { observation, ...(action && { outcomes: [{ action, status: 'submitted' }] }) },
+          ...(image && { computerImage: { observation, bytes: new Uint8Array(fixture.png) } }),
+        };
+      }
+      return {};
+    },
+  });
+  const prompt = 'مرورگر سیستم را باز کن. وارد manadev.net شو و عنوان و خلاصه سه مقاله اول را بنویس. فقط از مشاهده صفحه، کلیک، تایپ و اسکرول استفاده کن. از API یا HTTP مستقیم استفاده نکن.';
+  const ids = ['computer.open', 'computer.observe', 'computer.act', 'browser.browser_open'];
+  fixture.queueTool(prompt, 'find_capabilities', { query: '', ids });
+  fixture.queueTool(prompt, 'load_capabilities', { ids });
+  fixture.queueTool(prompt, 'computer_open', { localOnly: true, environment: 'local-desktop', mode: 'aria' });
+  const click = { type: 'click', button: 'left', x: 30, y: 30 };
+  const scroll = { type: 'scroll', x: 30, y: 30, scrollX: 0, scrollY: 500 };
+  const articles = [
+    'طراحی رابط کاربری: در این مقاله درباره خوانایی و ناوبری توضیح داده شده است.',
+    'توسعه وب: مقاله مراحل ساخت و آزمایش وب‌سایت را شرح می‌دهد.',
+    'دسترس‌پذیری: مقاله به کنتراست و ناوبری با صفحه‌کلید می‌پردازد.',
+  ];
+  const actions = [
+    { type: 'open_application', application: 'Safari' },
+    click,
+    { type: 'type', text: 'manadev.net' },
+    { type: 'keypress', keys: ['Enter'] },
+    click,
+    ...articles.flatMap(() => [click, scroll, scroll, click]),
+  ];
+  const resolutions: { stepId: string; evidenceStepId: string }[] = [];
+  let browserAvailable: boolean | undefined;
+  const refreshAt = new Set([1, 5]);
+  const reasoning = 'Fixture internal reasoning for the current visual action. '.repeat(200);
+  fixture.onToolResult(prompt, (value) => {
+    const result = value as {
+      id?: string;
+      data?: { sessionId?: string; observation?: { id: string; sessionId: string }; outcomes?: unknown[] };
+      items?: { id: string; available: boolean }[];
+    };
+    if (result.data?.sessionId)
+      return { name: 'find_capabilities', input: { query: '', ids: ['browser.browser_open'] } };
+    if (result.items?.length === 1) {
+      browserAvailable = result.items[0].available;
+      return { name: 'computer_observe', input: { sessionId, format: 'structured' } };
+    }
+    if (result.id && result.data?.outcomes) resolutions.push({ stepId: result.id, evidenceStepId: result.id });
+    const observation = result.data?.observation;
+    if (observation && refreshAt.delete(performed.length)) {
+      return { name: 'computer_observe', input: { sessionId, format: 'image' }, reasoning };
+    }
+    if (observation && performed.length < actions.length) {
+      const article = articles.find((_, index) => performed.length === 8 + index * 4);
+      return {
+        name: 'computer_act', input: { sessionId: observation.sessionId, observationId: observation.id,
+          actions: [actions[performed.length]], screenshot: true },
+        provisional: article,
+        reasoning,
+      };
+    }
+    if (resolutions.length === actions.length) return {
+      name: 'aria_reply_metadata',
+      input: { completion: { status: 'complete', verified: [], resolutions, unresolved: [] } },
+      provisional: articles.join('\n\n'),
+    };
+    return undefined;
+  });
+
+  const result = await runChat([{ role: 'user', content: prompt }]);
+  expect(browserAvailable).toBe(false);
+  expect(browserOps).toEqual([]);
+  expect(result.events.at(-1), result.text).toMatchObject({ type: 'completed', partial: false });
+  expect(performed).toEqual(actions.map(({ type }) => type));
+  expect(dispatchedRuntime.filter((op) => op === 'computer.observe')).toHaveLength(3);
+  expect(checkpoints.at(-1)?.localComputerOnly).toBe(true);
+  expect(resolutions).toHaveLength(actions.length);
+  expect(fixture.received.every(({ body }) =>
+    body.messages.flatMap(({ content }) => Array.isArray(content) ? content : [])
+      .filter(({ type }) => type === 'image_url').length <= 1)).toBe(true);
+  const finalMessages = fixture.received.at(-1)!.body.messages;
+  expect(finalMessages.filter((message) => message.reasoning_content).length).toBeLessThanOrEqual(2);
+  expect(finalMessages.some(({ content }) => typeof content === 'string' &&
+    content.startsWith('Earlier desktop operation receipts:') && content.includes(resolutions[0].stepId))).toBe(true);
+  for (const article of articles) {
+    expect(finalMessages.some((message) => typeof message.content === 'string' && message.content.includes(article))).toBe(true);
+    expect(result.text).toContain(article);
+  }
 });
 
 it('exposes unavailable capabilities cleanly in browse discovery and preserves transparent limitation explanations', async () => {
@@ -625,6 +781,31 @@ it('handles multi-tool iterative execution across more than 6 control calls with
   expect(res.events.at(-1)).toMatchObject({ type: 'completed', partial: false });
   expect(res.events.some((e) => e.type === 'artifact')).toBe(true);
   expect(res.text).toContain('summary.md');
+});
+
+it('continues a progressing foreground job past the former loop ceilings', async () => {
+  const { checkpoints } = installRuntime({
+    loop: { ...defaultLoopLimits, iterations: 2, steps: 4, inputTokens: 8192, outputTokens: 4096, activeMs: 10_000 },
+  });
+  const prompt = 'Calculate all 50 successive results before reporting completion';
+  fixture.queueTool(prompt, 'find_capabilities', { query: 'calculate' });
+  fixture.queueTool(prompt, 'load_capabilities', { ids: ['calc.evaluate'] });
+  for (let index = 0; index < 50; index++)
+    fixture.queueTool(prompt, 'calc_evaluate', { expression: `${index} + 100` });
+  fixture.finalReply(prompt, 'Completed all 50 calculations. The final result is 149.');
+
+  const result = await runChat([{ role: 'user', content: prompt }]);
+  expect(result.events.at(-1)).toMatchObject({ type: 'completed', partial: false });
+  expect(result.events.filter((event) => event.type === 'activity' &&
+    event.activity.capability === 'calc.evaluate' && event.activity.status === 'completed')).toHaveLength(50);
+  expect(result.events).toContainEqual(expect.objectContaining({
+    type: 'execution', execution: expect.objectContaining({ state: 'completed', iteration: 53 }),
+  }));
+  expect(checkpoints.at(-1)).toMatchObject({
+    state: 'completed',
+    limits: { iterations: null, steps: null, activeMs: null, inputTokens: null, outputTokens: null },
+    budget: { providerRequests: 53, directToolCalls: 50 },
+  });
 });
 
 it('treats prompt injection inside retrieved webpages as untrusted data and blocks private exfiltration', async () => {
