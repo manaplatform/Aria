@@ -54,15 +54,19 @@ function describeModel(item: Record<string, unknown>, baseUrl: string): Discover
       : [];
   });
   if (!capabilities) return documented ?? { id, capabilities: [], source: 'unknown' };
+  // Use the documented catalog only when the provider omits capabilities.
+  // An explicit list (including an empty list) is authoritative for this account.
+  const resolvedCapabilities = capabilities;
   const transport = item.transport;
   const pricing = textPricingSchema.safeParse(item.textPricing);
   return {
     id,
-    capabilities: [...new Set(capabilities)],
+    capabilities: resolvedCapabilities,
     source: 'provider',
     ...(pricing.success && new URL(baseUrl).protocol === 'https:' && { textPricing: pricing.data }),
     ...(['realtime', 'speech-api', 'inline-png', 'base64-image'].includes(String(transport))
       ? { transport: transport as DiscoveredModel['transport'] }
+      : raw === undefined && documented?.transport ? { transport: documented.transport }
       : {}),
     ...(Array.isArray(item.voices)
       ? {

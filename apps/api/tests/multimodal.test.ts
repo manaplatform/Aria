@@ -108,6 +108,25 @@ it('rejects a selected primary whose discovered metadata lacks required chat or 
     /tool calling is unverified/i,
   );
 });
+it('registers enabled documented image specialists without requiring chat or function-calling capabilities', async () => {
+  vi.spyOn(registry['providers'], 'discover').mockResolvedValueOnce([
+    { id: 'fixture-model', capabilities: ['chat', 'tools'], source: 'provider' },
+    {
+      id: 'gpt-image-2.6-flare',
+      capabilities: ['image', 'image-edit'],
+      transport: 'inline-png',
+      source: 'documentation',
+    },
+  ]);
+
+  const resolved = await registry.resolve(AbortSignal.timeout(5000));
+  const specialist = resolved.models.get(fixtureRef('gpt-image-2.6-flare'));
+  expect(specialist).toMatchObject({
+    delegate: true,
+    primaryEligible: false,
+    capabilities: ['image', 'image-edit'],
+  });
+});
 it('verifies a discovered compatible model by streaming a forced synthetic tool call', async () => {
   const response = await fetch(`${url}/providers/verify`, {
     method: 'POST',
@@ -324,7 +343,7 @@ it('resolves selected Sunburst image operations from authenticated OpenAI capabi
   const nativeFetch = globalThis.fetch;
   const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
     if (String(input) === 'https://api.openai.com/v1/models')
-      return Response.json({ data: [{ id: 'gpt-image-2.6-sunburst', capabilities: ['image'], transport: 'inline-png' }] });
+      return Response.json({ data: [{ id: 'gpt-image-2.6-sunburst' }] });
     if (String(input) === 'https://api.openai.com/v1/images/generations') {
       expect(options?.headers).toMatchObject({ Authorization: 'Bearer image-key' });
       expect(JSON.parse(String(options?.body))).toMatchObject({
@@ -419,8 +438,10 @@ it('does not offer image routing when enabled models lack the requested image ca
   const mediaCount = fixture.mediaReceived.length;
   const result = await read(prompt);
   expect(unavailable).toMatchObject({ id: 'media.image', available: false });
-  expect(unavailable?.reason).toMatch(/compatible image/i);
-  expect(result.events.at(-1)?.type).toBe('completed');
+  expect(unavailable?.reason).toMatch(/supports the image operation/i);
+  expect(result.events.at(-1)).toMatchObject({
+    type: 'failed', problem: { code: 'CAPABILITY_UNAVAILABLE' },
+  });
   expect(fixture.mediaReceived).toHaveLength(mediaCount);
 });
 it('runs dependent transcription, speech, and downloadable text through authorized result references', async () => {
@@ -486,7 +507,7 @@ it('rejects a disabled target, a cycle, and a fabricated attachment before dispa
   const disabled = await read('Draw the first scene', [
     step('image', 'gpt-image-2.6-flare', 'image', 'image'),
   ]);
-  expect(disabled.text).toContain('Enable a compatible image');
+  expect(disabled.text).toContain('supports the image operation');
   const cyclic = await read('Handle these tasks', [
     step('a', 'test-model', 'chat', 'text', { dependsOn: ['b'] }),
     step('b', 'test-model', 'chat', 'text', { dependsOn: ['a'] }),
@@ -546,7 +567,7 @@ it('deduplicates equivalent operations and reports a missing capability without 
   fixture.queueTool('Show a city', 'find_capabilities', { query: 'image', ids: ['media.image'] });
   const unavailable = await read('Show a city');
   expect(unavailable.events.at(-1)).toMatchObject({ type: 'failed', settingsHelp: true });
-  expect(unavailable.text).toContain('Enable a compatible image');
+  expect(unavailable.text).toContain('supports the image operation');
   expect(fixture.mediaReceived).toHaveLength(count + 1);
 });
 it('blocks a model-requested replacement after a failed provider operation', async () => {
@@ -654,6 +675,7 @@ it('isolates duplicate provider model IDs by connection and enforces cross-conne
 it('requires an explicit image operation and transport for an ID-only provider catalog', async () => {
   const snapshot = config();
   snapshot.crossConnection = true;
+  const unsupportedImageModel = 'fixture-unknown-image-model';
   snapshot.connections.push({
     id: secondId,
     name: 'OpenAI images',
@@ -661,16 +683,16 @@ it('requires an explicit image operation and transport for an ID-only provider c
     apiKey: 'image-fixture-key',
     verified: [],
     webSearch: false,
-    models: [{ id: 'gpt-image-2.6-sunburst', enabled: true, delegate: true, declared: [] }],
+    models: [{ id: unsupportedImageModel, enabled: true, delegate: true, declared: [] }],
   });
   registry.install(snapshot);
   const nativeFetch = globalThis.fetch;
   const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
     if (String(input) === 'https://api.openai.com/v1/models')
-      return Response.json({ data: [{ id: 'gpt-image-2.6-sunburst' }] });
+      return Response.json({ data: [{ id: unsupportedImageModel }] });
     if (String(input) === 'https://api.openai.com/v1/images/generations') {
       expect(JSON.parse(String(options?.body))).toMatchObject({
-        model: 'gpt-image-2.6-sunburst',
+        model: unsupportedImageModel,
         output_format: 'png',
         n: 1,
       });
@@ -681,7 +703,7 @@ it('requires an explicit image operation and transport for an ID-only provider c
 
   const operations = [
     step('panorama', '', 'image', 'image', {
-      target: { kind: 'model', model: `${secondId}:gpt-image-2.6-sunburst` },
+      target: { kind: 'model', model: `${secondId}:${unsupportedImageModel}` },
     }),
   ];
   const unavailable = await read('Create a panorama from the ID listing', operations);

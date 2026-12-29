@@ -117,7 +117,7 @@ it('refreshes cached catalogs explicitly while retaining the last verified snaps
     .mockResolvedValueOnce(Response.json({ data: [{ id: 'verified-model', capabilities: ['chat', 'tools'], contextTokens: 8192 }] }))
     .mockRejectedValueOnce(new Error('temporary provider outage'));
   const service = new ProvidersService();
-  const connection = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture' };
+  const connection = { provider: 'openai' as const, baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture' };
 
   const initial = await service.discover(connection);
   await expect(service.discover(connection, true)).rejects.toThrow();
@@ -131,7 +131,7 @@ it('replaces the cached catalog with newly verified provider metadata on refresh
     .mockResolvedValueOnce(Response.json({ data: [{ id: 'changing-model', capabilities: ['chat'] }] }))
     .mockResolvedValueOnce(Response.json({ data: [{ id: 'changing-model', capabilities: ['chat', 'tools'], contextTokens: 16384 }] }));
   const service = new ProvidersService();
-  const connection = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture' };
+  const connection = { provider: 'openai' as const, baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture' };
 
   expect(await service.discover(connection)).toMatchObject([
     { id: 'changing-model', capabilities: ['chat'], source: 'provider' },
@@ -150,7 +150,7 @@ it('invalidates cached catalogs when endpoint or credentials change', async () =
     return Response.json({ data: [{ id: url.includes('other.example') ? 'other' : 'original' }] });
   });
   const service = new ProvidersService();
-  const connection = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'first' };
+  const connection = { provider: 'openai' as const, baseUrl: 'https://api.openai.com/v1', apiKey: 'first' };
 
   expect((await service.discover(connection)).map(({ id }) => id)).toEqual(['original']);
   expect((await service.discover({ ...connection, apiKey: 'second' })).map(({ id }) => id)).toEqual(['original']);
