@@ -165,7 +165,8 @@ export class ProvidersService {
       this.cache.set(key, { at: Date.now(), models });
       return models;
     } catch (error) {
-      if (!signal.aborted) this.cache.delete(key);
+      // Keep the last complete catalog as a stale fallback. A transient
+      // provider failure must not erase verified capabilities and context.
       throw new BadGatewayException(providerError(error));
     }
   }

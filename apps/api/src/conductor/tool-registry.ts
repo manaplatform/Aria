@@ -1414,7 +1414,7 @@ export class ToolRegistry {
       : ![...(settingsRegistry?.models.values() ?? [])].some((model) => model.delegate &&
         descriptor.requiredModelCapabilities.every((capability) =>
           model.capabilities.some((actual) => actual === capability)))))
-      return 'Configure an eligible delegated model in Settings → AI Models.';
+      return `Enable a compatible ${descriptor.capability} model in Settings → AI Models.`;
     if (connector && !context?.proactive) {
       const state = this.host.connectors;
       if (descriptor.connectorScope === 'account') {

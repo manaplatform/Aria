@@ -100,6 +100,14 @@ it('discovers account IDs, exact capability metadata, and unknown models without
   expect(failure.status).toBe(502);
   expect(await failure.text()).not.toContain('secret-');
 });
+it('rejects a selected primary whose discovered metadata lacks required chat or tool operations', async () => {
+  vi.spyOn(registry['providers'], 'discover').mockResolvedValueOnce([
+    { id: 'fixture-model', capabilities: ['chat'], source: 'provider' },
+  ]);
+  await expect(registry.resolve(AbortSignal.timeout(5000))).rejects.toThrow(
+    /tool calling is unverified/i,
+  );
+});
 it('verifies a discovered compatible model by streaming a forced synthetic tool call', async () => {
   const response = await fetch(`${url}/providers/verify`, {
     method: 'POST',
@@ -340,6 +348,80 @@ it('resolves selected Sunburst image operations from authenticated OpenAI capabi
       ([input]) => String(input) === 'https://api.openai.com/v1/images/generations',
     ),
   ).toHaveLength(1);
+});
+it('discovers one compatible image model and includes capability details for automatic routing', async () => {
+  const prompt = 'Create an image of a blue heron';
+  fixture.queueTool(prompt, 'find_capabilities', { query: '', ids: ['media.image'] });
+  fixture.queueTool(prompt, 'load_capabilities', { ids: ['media.image'] });
+  let discovered: Record<string, unknown> | undefined;
+  fixture.onToolResult(prompt, (result) => {
+    const value = result as { items?: { id: string; models?: unknown[]; routing?: string }[] };
+    const card = value.items?.find((item) => item.id === 'media.image');
+    if (card) discovered = card;
+    return undefined;
+  });
+  const result = await read(prompt);
+  expect(discovered).toMatchObject({
+    routing: 'automatic',
+    models: [{
+      model: 'gpt-image-2.6-flare',
+      connection: 'Fixture',
+      capabilities: expect.arrayContaining(['image', 'image-edit']),
+    }],
+  });
+  expect(result.events.at(-1)?.type).toBe('completed');
+});
+it('presents all compatible image models and does not generate until a user-selected target is invoked', async () => {
+  const snapshot = config();
+  snapshot.crossConnection = true;
+  snapshot.connections.push({
+    ...snapshot.connections[0],
+    id: secondId,
+    name: 'Second image account',
+    apiKey: 'second-key',
+  });
+  registry.install(snapshot);
+  const prompt = 'Draw a paper crane';
+  fixture.queueTool(prompt, 'find_capabilities', { query: '', ids: ['media.image'] });
+  fixture.queueTool(prompt, 'load_capabilities', { ids: ['media.image'] });
+  let discovered: Record<string, unknown> | undefined;
+  fixture.onToolResult(prompt, (result) => {
+    const value = result as { items?: { id: string; models?: unknown[]; routing?: string }[] };
+    const card = value.items?.find((item) => item.id === 'media.image');
+    if (card) discovered = card;
+    return undefined;
+  });
+  const mediaCount = fixture.mediaReceived.length;
+  const result = await read(prompt);
+  expect(discovered).toMatchObject({
+    routing: 'user-selection-required',
+    models: expect.arrayContaining([
+      expect.objectContaining({ model: 'gpt-image-2.6-flare', connection: 'Fixture' }),
+      expect.objectContaining({ model: 'gpt-image-2.6-flare', connection: 'Second image account' }),
+    ]),
+  });
+  expect(result.events.at(-1)?.type).toBe('completed');
+  expect(fixture.mediaReceived).toHaveLength(mediaCount);
+});
+it('does not offer image routing when enabled models lack the requested image capability', async () => {
+  const snapshot = config();
+  snapshot.connections[0].models.find((model) => model.id === 'gpt-image-2.6-flare')!.declared = ['speech'];
+  snapshot.connections[0].models.find((model) => model.id === 'gpt-image-2.6-flare')!.enabled = false;
+  registry.install(snapshot);
+  const prompt = 'Generate a watercolor landscape';
+  fixture.queueTool(prompt, 'find_capabilities', { query: '', ids: ['media.image'] });
+  let unavailable: { id: string; available: boolean; reason?: string } | undefined;
+  fixture.onToolResult(prompt, (result) => {
+    const value = result as { items?: { id: string; available: boolean; reason?: string }[] };
+    unavailable = value.items?.find((item) => item.id === 'media.image');
+    return undefined;
+  });
+  const mediaCount = fixture.mediaReceived.length;
+  const result = await read(prompt);
+  expect(unavailable).toMatchObject({ id: 'media.image', available: false });
+  expect(unavailable?.reason).toMatch(/compatible image/i);
+  expect(result.events.at(-1)?.type).toBe('completed');
+  expect(fixture.mediaReceived).toHaveLength(mediaCount);
 });
 it('runs dependent transcription, speech, and downloadable text through authorized result references', async () => {
   const recording = file('recording.wav', 'audio/wav', fixture.wav);

@@ -111,3 +111,49 @@ it('honors an explicitly empty provider capability list', async () => {
   const model = (await discover([{ id: 'gpt-6-luna', capabilities: [] }])).get('gpt-6-luna');
   expect(model).toMatchObject({ source: 'provider', capabilities: [] });
 });
+
+it('refreshes cached catalogs explicitly while retaining the last verified snapshot on failure', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ data: [{ id: 'verified-model', capabilities: ['chat', 'tools'], contextTokens: 8192 }] }))
+    .mockRejectedValueOnce(new Error('temporary provider outage'));
+  const service = new ProvidersService();
+  const connection = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture' };
+
+  const initial = await service.discover(connection);
+  await expect(service.discover(connection, true)).rejects.toThrow();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(await service.discover(connection)).toEqual(initial);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it('replaces the cached catalog with newly verified provider metadata on refresh', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ data: [{ id: 'changing-model', capabilities: ['chat'] }] }))
+    .mockResolvedValueOnce(Response.json({ data: [{ id: 'changing-model', capabilities: ['chat', 'tools'], contextTokens: 16384 }] }));
+  const service = new ProvidersService();
+  const connection = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture' };
+
+  expect(await service.discover(connection)).toMatchObject([
+    { id: 'changing-model', capabilities: ['chat'], source: 'provider' },
+  ]);
+  const refreshed = await service.discover(connection, true);
+  expect(refreshed).toMatchObject([
+    { id: 'changing-model', capabilities: ['chat', 'tools'], contextTokens: 16384, source: 'provider' },
+  ]);
+  expect(await service.discover(connection)).toEqual(refreshed);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it('invalidates cached catalogs when endpoint or credentials change', async () => {
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input);
+    return Response.json({ data: [{ id: url.includes('other.example') ? 'other' : 'original' }] });
+  });
+  const service = new ProvidersService();
+  const connection = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'first' };
+
+  expect((await service.discover(connection)).map(({ id }) => id)).toEqual(['original']);
+  expect((await service.discover({ ...connection, apiKey: 'second' })).map(({ id }) => id)).toEqual(['original']);
+  expect((await service.discover({ ...connection, baseUrl: 'https://other.example/v1' })).map(({ id }) => id)).toEqual(['other']);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
