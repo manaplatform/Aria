@@ -65,9 +65,15 @@ test('runs a reviewed automation through Conductor while the renderer is closed'
       .toMatchObject({ configured: true });
     const send = (command: ProactiveCommand) =>
       page.evaluate((command) => window.aria!.proactive(command), command);
-    await expect(page.getByRole('button', { name: 'Agenda', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Agenda', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'Agenda', exact: true })).toBeVisible();
+    const agendaNavigation = page
+      .getByRole('navigation')
+      .getByRole('button', { name: 'Agenda', exact: true });
+    await expect(agendaNavigation).toBeVisible();
+    await agendaNavigation.click();
+    await expect(page).toHaveURL(/\/agenda\/?$/);
+    await expect(
+      page.getByRole('heading', { name: 'Agenda', exact: true }),
+    ).toBeVisible();
     const instruction = 'Create an automation to prepare a report when I run it.';
     fixture.queueOperations(instruction, {
       steps: [
