@@ -57,7 +57,9 @@ export function capabilitiesFor(
   discovered: DiscoveredModel,
   declared: ModelCapability[],
 ): ModelCapability[] {
-  const supported = discovered.source === 'provider' ? discovered.capabilities : declared;
+  // Catalog capabilities identify Aria's executable adapters, regardless of
+  // whether this account's catalog labels the model as provider-discovered.
+  const supported = [...new Set([...discovered.capabilities, ...declared])];
   const verified: ModelCapability[] = connection.verified.includes(discovered.id) ? ['chat', 'tools'] : [];
   return [...new Set([...supported.filter((capability) => capability !== 'web-search'), ...verified])];
 }
@@ -176,7 +178,7 @@ export class ModelRegistry {
           ref,
           connection,
           capabilities,
-          transport: descriptor.source === 'provider' ? descriptor.transport : policy.transport,
+          transport: descriptor.transport ?? policy.transport,
           delegate: policy.delegate,
           primaryEligible:
             capabilities.includes('chat') &&

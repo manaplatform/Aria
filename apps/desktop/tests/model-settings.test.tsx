@@ -92,24 +92,16 @@ it('invalidates discovery when connection inputs change and ignores a late respo
   );
   expect(screen.queryByText('stale-model')).toBeNull();
 });
-it('requires declarations and a successful function-call probe before an unknown model can become primary', async () => {
+it('does not allow an unknown-capability model to become primary', async () => {
   window.aria!.discoverModels = vi
     .fn()
     .mockResolvedValue([{ id: 'unknown', capabilities: [], source: 'unknown' }]);
   const user = userEvent.setup();
   render(<ModelSettings />);
   await user.click(await screen.findByRole('button', { name: 'Discover models' }));
-  await user.click(await screen.findByRole('checkbox', { name: 'Enable unknown' }));
-  await user.click(screen.getByRole('button', { name: 'Capabilities' }));
-  await user.click(screen.getByRole('checkbox', { name: 'Text streaming' }));
-  await user.click(screen.getByRole('checkbox', { name: 'Function calling' }));
+  expect(await screen.findByText('Unknown capabilities')).toBeVisible();
+  await user.click(screen.getByRole('checkbox', { name: 'Enable unknown' }));
   expect(screen.queryByRole('option', { name: 'Fixture · unknown' })).toBeNull();
-  await user.click(screen.getByRole('button', { name: 'Verify for primary' }));
-  expect(await screen.findByRole('option', { name: 'Fixture · unknown' })).toBeVisible();
-  expect(window.aria!.verifyModel).toHaveBeenCalledWith(
-    expect.objectContaining({ id: connectionId }),
-    'unknown',
-  );
 });
 it('shows documented capabilities and distinguishes known unsupported operations from unknown models', async () => {
   window.aria!.discoverModels = vi.fn().mockResolvedValue([
@@ -130,13 +122,16 @@ it('shows documented capabilities and distinguishes known unsupported operations
   expect(screen.getByText('No supported Aria operations')).toBeVisible();
   expect(screen.queryByText('Unknown capabilities')).toBeNull();
   expect(screen.queryByText('Provider catalog lists only the ID')).toBeNull();
-  expect(screen.getAllByRole('button', { name: 'Capabilities' })).toHaveLength(2);
   await user.click(screen.getByRole('checkbox', { name: 'Enable text-embedding-3-large' }));
   expect(screen.queryByRole('option', { name: 'Fixture · text-embedding-3-large' })).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Save AI Models' }));
   expect(window.aria!.saveRegistry).toHaveBeenCalledWith(expect.objectContaining({
     connections: [expect.objectContaining({
-      models: [expect.objectContaining({ id: 'text-embedding-3-large', declared: ['embeddings'] })],
+      models: [expect.objectContaining({
+        id: 'text-embedding-3-large',
+        enabled: true,
+        declared: [],
+      })],
     })],
   }));
 });

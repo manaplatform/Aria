@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, RefreshCw } from 'lucide-react';
 import {
-  modelCapabilities,
   modelReference,
   registryDraft,
   registryPolicySchema,
   type ConnectionInput,
-  type DiscoveredModel,
   type ModelCapability,
   type RegistrySettings,
 } from '@aria/shared';
@@ -46,15 +44,6 @@ const labels: Record<ModelCapability, string> = {
   'web-search': 'Web Search',
 };
 const voices = registryPolicySchema.shape.live.unwrap().shape.voice.options;
-
-function includeDiscoveredEmbeddings(
-  model: ConnectionInput['models'][number],
-  descriptor?: DiscoveredModel,
-): ConnectionInput['models'][number] {
-  if (!descriptor?.capabilities.includes('embeddings') || model.declared.includes('embeddings'))
-    return model;
-  return { ...model, declared: [...model.declared, 'embeddings'] };
-}
 
 export default function ModelSettings() {
   const { settings, loading, error, catalogs } = useProviderStore();
@@ -142,20 +131,6 @@ function ModelsEditor({
     try {
       const models = await desktop().discoverModels(connection);
       if (isCurrentCatalogRequest(connection.id, revision)) {
-        const descriptors = new Map(models.map((item) => [item.id, item]));
-        setDraft((current) => ({
-          ...current,
-          connections: current.connections.map((item) =>
-            item.id === connection.id
-              ? {
-                  ...item,
-                  models: item.models.map((model) =>
-                    includeDiscoveredEmbeddings(model, descriptors.get(model.id)),
-                  ),
-                }
-              : item,
-          ),
-        }));
         setConnectionCatalog(connection.id, { models, busy: false, error: undefined });
       }
     } catch (failure) {
@@ -404,7 +379,6 @@ function ConnectionModels({
 }) {
   const [filter, setFilter] = useState('');
   const [limit, setLimit] = useState(25);
-  const [expanded, setExpanded] = useState<string>();
   const { highlightedSettingId } = useSettingsNavigation();
   const descriptors = new Map(catalog.models?.map((model) => [model.id, model]));
   const allIds = [...new Set([...connection.models.map((model) => model.id), ...descriptors.keys()])];
@@ -490,16 +464,12 @@ function ConnectionModels({
               declared: [],
             };
             const discovered = descriptors.get(id);
-            const unknown = discovered && discovered.source !== 'provider';
             const unsupported =
               discovered &&
               discovered.source !== 'unknown' &&
               !discovered.capabilities.length;
             const missing = Boolean(catalog.models && !discovered);
-            const capabilities =
-              model.declared.length && unknown
-                ? model.declared
-                : (discovered?.capabilities ?? []);
+            const capabilities = discovered?.capabilities ?? [];
 
             return (
               <li key={id} id={`settings-model-${connection.id}-${id}`}>
@@ -526,9 +496,7 @@ function ConnectionModels({
                           ? 'Provider metadata'
                           : discovered.source === 'documentation'
                             ? 'OpenAI documentation'
-                            : capabilities.length
-                              ? 'Declared in Settings'
-                              : 'Provider catalog lists only the ID'}
+                            : 'Provider catalog lists only the ID'}
                         {discovered.contextTokens
                           ? ` · ${discovered.contextTokens.toLocaleString()} context tokens`
                           : ''}
@@ -543,14 +511,7 @@ function ConnectionModels({
                       disabled={disabled || (!model.enabled && !discovered)}
                       onChange={(event) =>
                         setModel(
-                          includeDiscoveredEmbeddings(
-                            {
-                              ...model,
-                              enabled: event.target.checked,
-                              delegate: event.target.checked,
-                            },
-                            discovered,
-                          ),
+                          { ...model, enabled: event.target.checked },
                         )
                       }
                     />{' '}
@@ -566,44 +527,10 @@ function ConnectionModels({
                     />{' '}
                     Delegation
                   </label>
-                  {unknown && !unsupported && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setExpanded(expanded === id ? undefined : id)}
-                      aria-expanded={expanded === id}
-                    >
-                      Capabilities
-                    </Button>
-                  )}
                 </div>
-
-                {expanded === id && unknown && !unsupported && (
-                  <div className="registry-declarations">
-                    {modelCapabilities
-                      .filter((capability) => capability !== 'web-search')
-                      .map((capability) => (
-                        <label key={capability} className="registry-checkbox">
-                          <input
-                            type="checkbox"
-                            disabled={disabled}
-                            checked={model.declared.includes(capability)}
-                            onChange={(event) =>
-                              setModel({
-                                ...model,
-                                declared: event.target.checked
-                                  ? [...model.declared, capability]
-                                  : model.declared.filter((item) => item !== capability),
-                              })
-                            }
-                          />
-                          {labels[capability]}
-                        </label>
-                      ))}
-                    {((model.declared.includes('chat') && model.declared.includes('tools')) ||
-                      (discovered?.source === 'documentation' &&
-                        discovered.capabilities.includes('chat'))) && (
+                {discovered?.source === 'documentation' &&
+                  discovered.capabilities.includes('chat') && (
+                    <div className="registry-declarations">
                       <Button
                         type="button"
                         size="sm"
@@ -613,36 +540,9 @@ function ConnectionModels({
                       >
                         {verified(id) ? 'Verify again' : 'Verify for primary'}
                       </Button>
-                    )}
-                    {model.declared.some((capability) =>
-                      ['speech', 'image', 'image-edit'].includes(capability),
-                    ) && (
-                      <Field label="Media API transport">
-                        <select
-                          value={model.transport ?? ''}
-                          disabled={disabled}
-                          onChange={(event) =>
-                            setModel({
-                              ...model,
-                              transport: event.target.value
-                                ? (event.target.value as typeof model.transport)
-                                : undefined,
-                            })
-                          }
-                        >
-                          <option value="">Standard API</option>
-                          {model.declared.includes('speech') && (
-                            <option value="realtime">Realtime speech</option>
-                          )}
-                          {model.declared.some(
-                            (capability) => capability === 'image' || capability === 'image-edit',
-                          ) && <option value="inline-png">Inline PNG images</option>}
-                        </select>
-                      </Field>
-                    )}
-                    {verified(id) && <span className="muted">Function calling verified</span>}
-                  </div>
-                )}
+                      {verified(id) && <span className="muted">Function calling verified</span>}
+                    </div>
+                  )}
               </li>
             );
           })}

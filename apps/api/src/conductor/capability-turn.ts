@@ -153,7 +153,7 @@ export class CapabilityTurn {
     const tools: ToolSet = {
       find_capabilities: tool({
         description:
-          'Find authorized tool and skill metadata for a task. Use an empty query and a namespace or kind to browse. For delegated models, use modelQuery or modelOffset to refine the exact model targets. This does not execute an operation.',
+          'Find authorized tool and skill metadata for a task. Use an empty query and a namespace or kind to browse. For delegated models, use modelQuery or modelOffset to refine the exact model targets. For image generation or editing, use the exact discovered capability: route automatically only when one enabled compatible model is returned; when multiple are returned, show their model and connection details and wait for the user to choose one before invoking generation or editing. Never substitute an incompatible model. This does not execute an operation.',
         inputSchema: findInput,
       }),
       ...(!this.discoveryProblem && { [this.protocol.name]: this.protocol.apiTool }),
@@ -311,7 +311,7 @@ export class CapabilityTurn {
       ...external.map((card) => ({
         ...card, name: `${card.serverName} / ${card.name}`, namespace: 'mcp', available: true,
       })),
-      ...(this.delegated || query.kind === 'skills' ? [] : this.registry.cards(this.context, includeUnavailable)),
+      ...(this.delegated || query.kind === 'skills' ? [] : this.registry.cards(this.context, true)),
       ...(query.kind === 'tools'
         ? []
         : this.registry.host.current.skills
@@ -349,7 +349,7 @@ export class CapabilityTurn {
     const items = await Promise.all(
       page.map(async ({ card }) => {
         const descriptor = this.registry.get(card.id);
-        if (card.available === false) return card;
+        if (card.available === false && descriptor?.dependency !== 'delegate') return card;
         if (descriptor?.dependency === 'delegate') {
           const roster = await this.delegates();
           const modelQuery = query.modelQuery?.toLowerCase();
@@ -366,8 +366,15 @@ export class CapabilityTurn {
             model: model.id,
             connection: model.connection.name,
             contextTokens: model.contextTokens,
+            capabilities: model.capabilities,
           }));
-          if (!models.length) return undefined;
+          if (!models.length) {
+            return {
+              ...card,
+              available: false,
+              reason: `No enabled model supports the ${descriptor.capability} operation. Enable a compatible model in Settings → AI Models.`,
+            };
+          }
           const selected = this.selectedModels.get(card.id) ?? new Set<string>();
           const previousTargets = new Set(selected);
           for (const model of models) selected.add(modelRefSchema.parse(model.ref));
@@ -382,6 +389,9 @@ export class CapabilityTurn {
           return {
             ...card,
             models,
+            ...(targets.length === 1
+              ? { routing: 'automatic' as const }
+              : { routing: 'user-selection-required' as const }),
             ...(targets.length > modelOffset + 8 && { nextModelOffset: modelOffset + 8 }),
           };
         }
